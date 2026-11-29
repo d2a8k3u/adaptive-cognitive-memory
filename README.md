@@ -7,7 +7,7 @@
 [![license](https://img.shields.io/github/license/d2a8k3u/adaptive-cognitive-memory)](LICENSE)
 [![Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A522-blue)](docs/install.md#requirements)
 
-Gives Claude Code, Codex and OpenCode one local memory shared by every project: what the agent stores in one session comes back in later sessions, on any of the three hosts. Memory content never leaves your machine.
+Gives Claude Code, Codex and OpenCode one local memory shared by every project: what the agent stores in one session comes back in later sessions, on any of the three hosts. It is built for developers who switch between these agents, write prompts in more than one language, or do not want a second model or service reading their sessions. Recall runs on a local multilingual embedding model inside the hooks, with no extra model calls, and [its accuracy is measured](#measured).
 
 ## Install
 
@@ -45,6 +45,22 @@ A broken part is never silent. Without the embedding model or the sqlite-vec ext
 On labelled prompts the gate was never fitted on, prompt recall injects the right memory for 57.5% of the prompts that have one, 82% of the lines it injects are right, and it injects something on 2 of 120 prompts that have none. Before a tool call it finds the right memory in 84% of cases and injects nothing on any of 57 cases without one. A prompt hook takes about 620 ms at p95 against 1,000 memories on an Apple M4 Pro, most of it loading the embedding model. [Evaluation](docs/evaluation.md) has the method, every suite and the commands to rerun them.
 
 ![Hit rate, share of right lines and injections on negative cases for prompt, pre-tool and failed-command recall](docs/images/recall-quality.png)
+
+## Compared with claude-mem and Claude Code auto memory
+
+| | adaptive-cognitive-memory | claude-mem | Claude Code auto memory |
+|---|---|---|---|
+| What is stored | lessons the agent decides to keep: corrections, conventions, procedures, facts | observations an observer model writes from the session's tool activity | notes Claude writes into Markdown files |
+| Extra model calls | none | the observer model: Claude, Codex, Gemini, OpenRouter or an OpenAI-compatible API | none |
+| Loaded at session start | one-line abstracts, at most 1,200 tokens by default | 50 observations by default (`CLAUDE_MEM_CONTEXT_OBSERVATIONS`) | the first 200 lines or 25 KB of `MEMORY.md` |
+| Recall on each prompt | by meaning, under a token budget | off by default (`CLAUDE_MEM_SEMANTIC_INJECT`) | no; Claude reads other memory files on demand |
+| Scope | `project` memories in their project, `user` memories in every project | the current project; `CLAUDE_MEM_CONTEXT_PROJECTS=all` reads every project | the current repository |
+| A fact that changed | the store returns the related memories and the agent supersedes, updates or skips | duplicates are merged by normalized title | Claude edits the file |
+| Prompts in other languages | a multilingual embedding model and recall questions in English and your language | its search "works best for languages that separate words with spaces" | Claude reads the files itself |
+| Published recall measurement | [Evaluation](docs/evaluation.md) | none in its docs | none in its docs |
+| Storage | one SQLite file with sqlite-vec | SQLite and Chroma in a background worker | Markdown files in `~/.claude/projects/<project>/memory/` |
+
+Checked on 2026-11-28 against the [claude-mem README](https://github.com/thedotmack/claude-mem), its [configuration docs](https://docs.claude-mem.ai/configuration) and Claude Code's [memory docs](https://code.claude.com/docs/en/memory).
 
 ## Host differences
 
