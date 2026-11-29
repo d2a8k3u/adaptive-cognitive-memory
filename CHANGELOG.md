@@ -4,6 +4,7 @@
 
 - Breaking: this repository is no longer a plugin marketplace. Claude Code and Codex install from `d2a8k3u-construct` in [claude-marketplace](https://github.com/d2a8k3u/claude-marketplace). If you installed from the repository marketplace, [move your install](#move-from-the-repository-marketplace): Claude Code stops loading it after the next refresh of that marketplace, and Codex keeps the version you have but cannot upgrade it. Installs from `construct` or `d2a8k3u-construct` and OpenCode clones need no change.
 - `memory_feedback` takes up to 100 ids per call instead of 20, so a turn that recalls many memories fits in one call.
+- The plugin description no longer says that memory content never leaves your machine. The plugin itself sends none, but recalled memories reach your agent's model provider as part of the conversation.
 
 ### Move from the repository marketplace
 
