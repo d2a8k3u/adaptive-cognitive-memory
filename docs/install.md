@@ -24,18 +24,18 @@ Per-event detail is in [Recall](recall.md).
 
 ### Claude Code
 
-Install from the [construct](https://github.com/d2a8k3u/construct) marketplace:
+Install from the `d2a8k3u-construct` marketplace in [claude-marketplace](https://github.com/d2a8k3u/claude-marketplace):
 
 ```bash
-claude plugin marketplace add d2a8k3u/construct
-claude plugin install adaptive-cognitive-memory@construct
+claude plugin marketplace add d2a8k3u/claude-marketplace
+claude plugin install adaptive-cognitive-memory@d2a8k3u-construct
 ```
 
-Inside a Claude Code session, `/plugin` does the same from a menu. The repository is also a marketplace of its own, and an install from it (`adaptive-cognitive-memory@adaptive-cognitive-memory`) keeps working.
+Inside a Claude Code session, `/plugin` does the same from a menu. If you added the marketplace when it was called `construct`, Claude Code keeps that name: use `construct` wherever this page says `d2a8k3u-construct`.
 
-Claude Code installs the plugin's npm dependencies from `package-lock.json` into the plugin's cached copy during the marketplace install (registry packages only, `--ignore-scripts`, within 60 s), so you run no install step yourself. If that install does not finish, `claude plugin list` notes the missing packages and the first session says so; `claude plugin update adaptive-cognitive-memory@construct` retries it. The session notice names the install id of your copy.
+Claude Code installs the plugin's npm dependencies from `package-lock.json` into the plugin's cached copy during the marketplace install (registry packages only, `--ignore-scripts`, within 60 s), so you run no install step yourself. If that install does not finish, `claude plugin list` notes the missing packages and the first session says so; `claude plugin update adaptive-cognitive-memory@d2a8k3u-construct` retries it. The session notice names the install id of your copy.
 
-A checkout loaded in place (`claude --plugin-dir /path/to/adaptive-cognitive-memory`, or a marketplace added from a local path) gets no automatic install. Run once in the checkout:
+A checkout loaded in place (`claude --plugin-dir /path/to/adaptive-cognitive-memory`) gets no automatic install. Run once in the checkout:
 
 ```bash
 npm ci --ignore-scripts
@@ -47,13 +47,14 @@ An existing Claude Code store stays where it is, and Claude Code keeps using it,
 
 If you have a Claude Code store, move it before you install on Codex. Otherwise Codex creates a fresh store in the shared directory, and the move refuses until you move that store aside.
 
-1. Add this repository as a Codex plugin marketplace, then install `adaptive-cognitive-memory` from `/plugins` in the Codex CLI. The add command also takes the optional flags `--ref` and `--sparse`.
+1. Add the `d2a8k3u-construct` marketplace and install the plugin:
 
    ```bash
-   codex plugin marketplace add d2a8k3u/adaptive-cognitive-memory
+   codex plugin marketplace add d2a8k3u/claude-marketplace
+   codex plugin add adaptive-cognitive-memory@d2a8k3u-construct
    ```
 
-   To enable or disable the plugin per configuration, set `enabled` under `[plugins."adaptive-cognitive-memory@<marketplace>"]` in `config.toml`.
+   To enable or disable the plugin per configuration, set `enabled` under `[plugins."adaptive-cognitive-memory@d2a8k3u-construct"]` in `config.toml`.
 2. Codex installs no dependencies for plugins. Find the plugin cache directory of the installed version and install them there:
 
    ```bash
