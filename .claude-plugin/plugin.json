@@ -1,6 +1,6 @@
 {
   "name": "adaptive-cognitive-memory",
-  "description": "One local memory for Claude Code, Codex and OpenCode, shared by every project: measured recall through hooks, explicit capture, and memory content never leaves your machine",
+  "description": "One local memory for Claude Code, Codex and OpenCode, shared by every project: measured recall through hooks, explicit capture, and the plugin itself sends no memory content anywhere",
   "version": "1.0.0",
   "author": {
     "name": "David Kulhanek",

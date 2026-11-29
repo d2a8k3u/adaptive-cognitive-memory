@@ -10,7 +10,7 @@ Report it privately through the [vulnerability reporting form](https://github.co
 
 Report anything that breaks what the plugin promises about your data:
 
-- Memory content leaves your machine. The only network request the plugin makes is the [embedding model download](docs/install.md#embedding-model).
+- The plugin itself sends memory content off your machine. Its only network request is the [embedding model download](docs/install.md#embedding-model). Recalled memories reach your agent's model provider as part of the conversation, which is expected.
 - A secret survives redaction when a memory is stored or exported.
 - A `project` memory is recalled in another project.
 
