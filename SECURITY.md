@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes go into the latest release only. Before you report, update the plugin (`claude plugin update adaptive-cognitive-memory@construct` on Claude Code) and check that the problem is still there.
+Security fixes go into the latest release only. Before you report, update the plugin (`claude plugin update adaptive-cognitive-memory@d2a8k3u-construct` on Claude Code) and check that the problem is still there.
 
 ## Report a vulnerability
 
