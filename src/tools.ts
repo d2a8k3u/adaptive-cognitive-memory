@@ -830,7 +830,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "memory_feedback",
     description:
-      "Once per turn, judge every memory recall injected, ids as printed: used (it informed the work), not_applicable (irrelevant here) or wrong (incorrect or outdated); an omitted id counts as no evidence. A wrong memory leaves recall until a used verdict or a store of it brings it back. A call naming an unknown or revoked id records nothing.",
+      "Once per turn, judge every memory recall injected, ids as printed: used (it informed the work), not_applicable (irrelevant here) or wrong (incorrect or outdated); an omitted id counts as no evidence. A wrong memory leaves recall until a used verdict or a store of it brings it back. A call with an unknown or revoked id records nothing.",
     inputSchema: {
       type: "object",
       properties: Object.fromEntries(

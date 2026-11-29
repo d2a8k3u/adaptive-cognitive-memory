@@ -10,7 +10,7 @@ exports.derivedImportance = derivedImportance;
 const ids_1 = require("./ids");
 const session_1 = require("./session");
 exports.FEEDBACK_VERDICTS = ["used", "wrong", "not_applicable"];
-exports.FEEDBACK_IDS_MAX_ITEMS = 20;
+exports.FEEDBACK_IDS_MAX_ITEMS = 100;
 function isMemoryId(value) {
     return typeof value === "string" && value !== "" && value.length <= ids_1.ID_MAX_CHARS;
 }

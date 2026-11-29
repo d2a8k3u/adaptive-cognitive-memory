@@ -31,7 +31,7 @@ export type ParsedFeedback =
   | { readonly outcome: "parsed"; readonly verdicts: FeedbackVerdicts }
   | { readonly outcome: "invalid"; readonly field?: FeedbackVerdict; readonly message: string };
 
-export const FEEDBACK_IDS_MAX_ITEMS = 20;
+export const FEEDBACK_IDS_MAX_ITEMS = 100;
 
 type ParsedIdList =
   | { readonly outcome: "parsed"; readonly ids: readonly string[] }
