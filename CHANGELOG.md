@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.0.0 (2026-11-29)
+
+- Breaking: this repository is no longer a plugin marketplace. Claude Code and Codex install from `d2a8k3u-construct` in [claude-marketplace](https://github.com/d2a8k3u/claude-marketplace). If you installed from the repository marketplace, [move your install](#move-from-the-repository-marketplace): Claude Code stops loading it after the next refresh of that marketplace, and Codex keeps the version you have but cannot upgrade it. Installs from `construct` or `d2a8k3u-construct` and OpenCode clones need no change.
+- `memory_feedback` takes up to 100 ids per call instead of 20, so a turn that recalls many memories fits in one call.
+
+### Move from the repository marketplace
+
+On Claude Code, if your sessions show the store move notice, [move the store](docs/storage.md#move-the-claude-code-store) first: the new install has its own data directory and does not find a store left in the old one. Keep `--keep-data`, because uninstalling without it deletes a store you have not moved. Quit your sessions, then run:
+
+```bash
+claude plugin uninstall adaptive-cognitive-memory@adaptive-cognitive-memory --keep-data
+claude plugin marketplace remove adaptive-cognitive-memory
+claude plugin marketplace add d2a8k3u/claude-marketplace
+claude plugin install adaptive-cognitive-memory@d2a8k3u-construct
+```
+
+Set your plugin options again, because Claude Code keeps them per install id.
+
+If you already added that marketplace when it was called `construct`, do not add it again: run `claude plugin marketplace update construct` instead of the `add` line and install `adaptive-cognitive-memory@construct`.
+
+On Codex, run:
+
+```bash
+codex plugin remove adaptive-cognitive-memory@adaptive-cognitive-memory
+codex plugin marketplace remove adaptive-cognitive-memory
+codex plugin marketplace add d2a8k3u/claude-marketplace
+codex plugin add adaptive-cognitive-memory@d2a8k3u-construct
+```
+
+The plugin cache directory changes, so repeat steps 2 to 4 of the [Codex install](docs/install.md#codex). Your memories stay in the shared directory.
+
 ## 0.4.1 (2026-11-25)
 
 - Claude Code installs from the [construct](https://github.com/d2a8k3u/construct) marketplace: `claude plugin marketplace add d2a8k3u/construct`, then `claude plugin install adaptive-cognitive-memory@construct`. Installs from the repository marketplace keep working.
