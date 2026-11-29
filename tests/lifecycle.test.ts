@@ -51,6 +51,15 @@ describe("parseFeedbackVerdicts", () => {
     });
   });
 
+  it("accepts a hundred ids across the lists", () => {
+    const parsed = parseFeedbackVerdicts({
+      used: Array.from({ length: 50 }, (_, index) => `01U${index}`),
+      not_applicable: Array.from({ length: 50 }, (_, index) => `01N${index}`),
+    });
+
+    expect(parsed.outcome).toBe("parsed");
+  });
+
   it.each([
     { name: "no list at all", input: {}, field: undefined },
     {
@@ -60,10 +69,10 @@ describe("parseFeedbackVerdicts", () => {
     },
     { name: "only empty lists", input: { used: [], wrong: [] }, field: undefined },
     {
-      name: "more than twenty ids across the lists",
+      name: "more than a hundred ids across the lists",
       input: {
-        used: Array.from({ length: 11 }, (_, index) => `01U${index}`),
-        not_applicable: Array.from({ length: 10 }, (_, index) => `01N${index}`),
+        used: Array.from({ length: 51 }, (_, index) => `01U${index}`),
+        not_applicable: Array.from({ length: 50 }, (_, index) => `01N${index}`),
       },
       field: undefined,
     },
