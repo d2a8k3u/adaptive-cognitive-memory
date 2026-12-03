@@ -1141,6 +1141,181 @@ describe("hooks project identity", () => {
   });
 });
 
+describe("recall from a session opened above the repositories", () => {
+  const workspace = { parent: "", repo: "", notes: "" };
+  const REPO_FILE_MEMORY = "01J8GZSQHOOKREPOFILE000AAAA";
+  const REPO_COMMAND_MEMORY = "01J8GZSQHOOKREPOCMD0000AAAA";
+  const REPO_FAILURE_MEMORY = "01J8GZSQHOOKREPOFAIL000AAAA";
+  const REPO_PROMPT_MEMORY = "01J8GZSQHOOKREPOPROMPT0AAAA";
+  const PARENT_FILE_MEMORY = "01J8GZSQHOOKPARENTFILE00AAA";
+  const WORKSPACE_MEMORIES = [
+    REPO_FILE_MEMORY,
+    REPO_COMMAND_MEMORY,
+    REPO_FAILURE_MEMORY,
+    REPO_PROMPT_MEMORY,
+    PARENT_FILE_MEMORY,
+  ];
+
+  beforeAll(() => {
+    workspace.parent = realpathSync(mkdtempSync(join(tmpdir(), "acm-hooks-workspace-")));
+    workspace.repo = join(workspace.parent, "back-end");
+    workspace.notes = join(workspace.parent, "notes");
+    mkdirSync(join(workspace.repo, "app"), { recursive: true });
+    mkdirSync(workspace.notes);
+    execFileSync("git", ["init", "-q", workspace.repo], { stdio: "ignore" });
+  });
+
+  function procedure(id: string, projectId: string, anchor: string): SeededMemory {
+    return {
+      id,
+      projectId,
+      scope: "project",
+      type: "procedural",
+      kind: "procedure",
+      title: `procedure ${anchor}`,
+      abstract: `step anchored on ${anchor}`,
+      content: "BODY-MARKER-7c21 body",
+      importance: 0.5,
+      anchors: [anchor],
+    };
+  }
+
+  it.each([
+    {
+      name: "an Edit inside the repository recalls the repository's memory by its repository-relative path",
+      event: () => ({
+        hook_event_name: "PreToolUse",
+        tool_name: "Edit",
+        tool_input: { file_path: join(workspace.repo, "app", "tasks.py") },
+        cwd: workspace.parent,
+      }),
+      injected: [REPO_FILE_MEMORY],
+    },
+    {
+      name: "a Bash command run from inside the repository recalls the repository's memory",
+      event: () => ({
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: "pytest -q" },
+        cwd: workspace.repo,
+      }),
+      injected: [REPO_COMMAND_MEMORY],
+    },
+    {
+      name: "the same command run from the session directory recalls nothing of the repository",
+      event: () => ({
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: "pytest -q" },
+        cwd: workspace.parent,
+      }),
+      injected: [],
+    },
+    {
+      name: "an Edit outside any repository recalls the session directory's memory",
+      event: () => ({
+        hook_event_name: "PreToolUse",
+        tool_name: "Edit",
+        tool_input: { file_path: join(workspace.notes, "plan.md") },
+        cwd: workspace.parent,
+      }),
+      injected: [PARENT_FILE_MEMORY],
+    },
+    {
+      name: "a command failing inside the repository recalls the repository's memory anchored on its error",
+      event: () => ({
+        hook_event_name: "PostToolUseFailure",
+        tool_name: "Bash",
+        tool_input: { command: "node server.js" },
+        tool_use_id: "toolu_workspace",
+        error: "Exit code 1\nError: Cannot find module 'express'",
+        is_interrupt: false,
+        cwd: workspace.repo,
+      }),
+      injected: [REPO_FAILURE_MEMORY],
+    },
+    {
+      name: "a prompt typed while the working directory is inside the repository recalls the repository's memory",
+      event: () => ({
+        hook_event_name: "UserPromptSubmit",
+        prompt: "how do we deploy blue green here",
+        cwd: workspace.repo,
+      }),
+      injected: [REPO_PROMPT_MEMORY],
+    },
+  ])(
+    "$name",
+    async ({ event, injected }) => {
+      const { env, config } = freshEnv({
+        PATH: process.env.PATH ?? "",
+        CLAUDE_PROJECT_DIR: workspace.parent,
+      });
+      const repoProject = resolveProjectId(workspace.repo);
+      await seedMemories(config, [
+        procedure(REPO_FILE_MEMORY, repoProject, "app/tasks.py"),
+        procedure(REPO_COMMAND_MEMORY, repoProject, "pytest"),
+        procedure(REPO_FAILURE_MEMORY, repoProject, "express"),
+        {
+          id: REPO_PROMPT_MEMORY,
+          projectId: repoProject,
+          scope: "project",
+          type: "procedural",
+          title: "deploy steps",
+          abstract: "blue green deploy needs the maintenance flag",
+          content: "BODY-MARKER-7c22 full runbook body",
+          importance: 0.7,
+          vector: true,
+        },
+        procedure(PARENT_FILE_MEMORY, resolveProjectId(workspace.parent), "notes/plan.md"),
+      ]);
+      const input = event();
+
+      const result = await spawnHook(env, JSON.stringify({ session_id: "workspace", ...input }));
+
+      const context = result.stdout === "" ? "" : injectedContext(result, input.hook_event_name);
+      expect({
+        code: result.code,
+        stderr: result.stderr,
+        injected: WORKSPACE_MEMORIES.filter((id) => context.includes(id)),
+      }).toEqual({ code: 0, stderr: "", injected });
+    },
+    30_000,
+  );
+
+  it("spends one git process on a command run from the session directory", async () => {
+    const calls = join(mkdtempSync(join(tmpdir(), "acm-hooks-git-calls-")), "calls");
+    const bin = mkdtempSync(join(tmpdir(), "acm-hooks-git-bin-"));
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\necho call >> '${calls}'\nexec '${realGit}' "$@"\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    const { env } = freshEnv({
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      CLAUDE_PROJECT_DIR: workspace.parent,
+    });
+
+    const result = await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "PreToolUse",
+        session_id: "workspace",
+        tool_name: "Bash",
+        tool_input: { command: "ls" },
+        cwd: workspace.parent,
+      }),
+    );
+
+    expect({
+      code: result.code,
+      gitProcesses: existsSync(calls) ? readFileSync(calls, "utf8").split("\n").length - 1 : 0,
+    }).toEqual({ code: 0, gitProcesses: 1 });
+  });
+});
+
 describe("hooks budgets", () => {
   it("trims a large session-start injection to the 1200-token budget", async () => {
     const { env, config } = freshEnv();

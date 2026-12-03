@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { collectLocationFacts, isMemoryId, newId, projectIdentity } from "../src/ids";
+import { collectLocationFacts, isMemoryId, newId, projectIdentity, repositoryOf } from "../src/ids";
 
 const ULID_PATTERN = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
@@ -217,6 +217,17 @@ describe("collectLocationFacts branch", () => {
       realpath: dir(),
       gitCommonDir: join(repository(), ".git"),
       branch,
+    });
+  });
+
+  it("names a linked worktree's own root and its main repository's project", () => {
+    const linked = join(worktrees, "linked");
+    const nested = join(linked, "src");
+    mkdirSync(nested, { recursive: true });
+
+    expect(repositoryOf(nested)).toEqual({
+      root: linked,
+      projectId: projectIdentity({ realpath: root, gitCommonDir: join(root, ".git") }),
     });
   });
 

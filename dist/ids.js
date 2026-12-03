@@ -6,6 +6,7 @@ exports.isMemoryId = isMemoryId;
 exports.projectIdentity = projectIdentity;
 exports.collectLocationFacts = collectLocationFacts;
 exports.resolveProjectId = resolveProjectId;
+exports.repositoryOf = repositoryOf;
 const node_child_process_1 = require("node:child_process");
 const node_crypto_1 = require("node:crypto");
 const node_fs_1 = require("node:fs");
@@ -52,6 +53,28 @@ function collectLocationFacts(dir) {
 }
 function resolveProjectId(dir) {
     return projectIdentity(collectLocationFacts(dir));
+}
+function repositoryOf(dir) {
+    const lines = topLevelAndCommonDir(dir)?.trimEnd().split("\n");
+    const [root, commonDir] = lines ?? [];
+    if (lines?.length !== LOCATION_LINE_COUNT || root === undefined || commonDir === undefined) {
+        return undefined;
+    }
+    return {
+        root: (0, node_fs_1.realpathSync)(root),
+        projectId: projectIdentity({ realpath: root, gitCommonDir: (0, node_fs_1.realpathSync)(commonDir) }),
+    };
+}
+function topLevelAndCommonDir(dir) {
+    try {
+        return revParse(dir, "--show-toplevel", "--git-common-dir");
+    }
+    catch (error) {
+        if (gitNotInstalled(error) || gitRejectedDirectory(error)) {
+            return undefined;
+        }
+        throw error;
+    }
 }
 function headBranch(gitDir) {
     const head = readHead(gitDir);

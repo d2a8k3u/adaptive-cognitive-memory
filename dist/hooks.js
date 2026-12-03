@@ -1,6 +1,8 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const node_child_process_1 = require("node:child_process");
+const node_fs_1 = require("node:fs");
+const node_path_1 = require("node:path");
 const automemory_1 = require("./automemory");
 const branch_1 = require("./branch");
 const calibration_1 = require("./calibration");
@@ -30,6 +32,7 @@ const badge_1 = require("./statusline/badge");
 const storelocation_1 = require("./storelocation");
 const toolnames_1 = require("./toolnames");
 const UNKNOWN_EVENT = "unknown";
+const PARENT_DIRECTORY = "..";
 function projectDirectory(sessionProjectDir, eventCwd) {
     return sessionProjectDir !== undefined && sessionProjectDir !== "" ? sessionProjectDir : eventCwd;
 }
@@ -252,7 +255,7 @@ function contextLines(parts) {
     return parts.filter((part) => part !== "").join("\n");
 }
 function promptText(scope, prompt) {
-    const projectId = (0, ids_1.resolveProjectId)(scope.projectDir);
+    const { projectId } = recallLocation(scope, scope.eventCwd);
     return withDatabase(scope.config, async (opened) => {
         const recallOn = (0, projects_1.recallEnabled)(opened.db, projectId);
         const recall = recallOn ? await promptRecall(opened, scope, projectId, prompt) : "";
@@ -280,9 +283,55 @@ async function toolRecall(opened, scope, projectId, lookup) {
         budgetTokens: scope.config.pretoolBudgetTokens,
     });
 }
+function toolDirectory(target, scope) {
+    switch (target.kind) {
+        case "command":
+            return scope.eventCwd;
+        case "files": {
+            const [first] = target.paths;
+            return first === undefined ? undefined : (0, node_path_1.dirname)((0, node_path_1.resolve)(scope.projectDir, first));
+        }
+        case "none":
+            return undefined;
+    }
+}
+function nearestExistingDirectory(path) {
+    let directory = path;
+    while ((0, node_fs_1.statSync)(directory, { throwIfNoEntry: false })?.isDirectory() !== true) {
+        const parent = (0, node_path_1.dirname)(directory);
+        if (parent === directory) {
+            return undefined;
+        }
+        directory = parent;
+    }
+    return directory;
+}
+function isWithin(directory, root) {
+    const path = (0, node_path_1.relative)(root, directory);
+    return path === "" || (!path.startsWith(PARENT_DIRECTORY) && !(0, node_path_1.isAbsolute)(path));
+}
+function sessionLocation(scope) {
+    return { projectDir: scope.projectDir, projectId: (0, ids_1.resolveProjectId)(scope.projectDir) };
+}
+function recallLocation(scope, workDirectory) {
+    const existing = workDirectory === undefined ? undefined : nearestExistingDirectory(workDirectory);
+    if (existing === undefined) {
+        return sessionLocation(scope);
+    }
+    const sessionRoot = (0, node_fs_1.realpathSync)(scope.projectDir);
+    const workRoot = (0, node_fs_1.realpathSync)(existing);
+    const repository = workRoot === sessionRoot ? undefined : (0, ids_1.repositoryOf)(workRoot);
+    if (repository === undefined) {
+        return sessionLocation(scope);
+    }
+    return {
+        projectDir: isWithin(sessionRoot, repository.root) ? scope.projectDir : repository.root,
+        projectId: repository.projectId,
+    };
+}
 function toolText(scope, target) {
-    const lookup = (0, keys_1.targetLookup)(target, scope.projectDir);
-    const projectId = (0, ids_1.resolveProjectId)(scope.projectDir);
+    const { projectDir, projectId } = recallLocation(scope, toolDirectory(target, scope));
+    const lookup = (0, keys_1.targetLookup)(target, projectDir);
     return withDatabase(scope.config, async (opened) => {
         const recallOn = (0, projects_1.recallEnabled)(opened.db, projectId);
         const recall = recallOn ? await toolRecall(opened, scope, projectId, lookup) : "";
@@ -357,7 +406,7 @@ function failedToolText(scope, action) {
     const failure = {
         sessionId,
         head,
-        projectId: (0, ids_1.resolveProjectId)(scope.projectDir),
+        projectId: recallLocation(scope, scope.eventCwd).projectId,
         error: action.error,
     };
     return withDatabase(scope.config, async (opened) => {
@@ -437,6 +486,7 @@ async function performRequest(request, profile, env) {
         profile,
         env,
         projectDir,
+        eventCwd: request.cwd,
         sessionId: request.sessionId,
         now,
     };
