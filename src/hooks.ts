@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { readAutoMemory } from "./automemory";
 import { ticketId } from "./branch";
 import { FAILURE_GATE, PROMPT_GATE, PROMPT_MIN_WORDS, TOOL_GATE } from "./calibration";
@@ -36,7 +38,13 @@ import { CLI_ENTRY, type HostId, type HostProfile, hostProfile, resolveHost } fr
 import { type HookReply, hostOutput } from "./hosts/output";
 import type { EngineAction, HookRequest, HostInput } from "./hosts/request";
 import { hostRequest } from "./hosts/translate";
-import { collectLocationFacts, type LocationFacts, projectIdentity, resolveProjectId } from "./ids";
+import {
+  collectLocationFacts,
+  type LocationFacts,
+  projectIdentity,
+  repositoryOf,
+  resolveProjectId,
+} from "./ids";
 import { type Injection, renderInjection } from "./inject";
 import { commandHead, type ToolLookup, type ToolTarget, targetLookup } from "./keys";
 import { parseFeedbackVerdicts } from "./lifecycle";
@@ -71,6 +79,7 @@ import {
 import { hostToolName } from "./toolnames";
 
 const UNKNOWN_EVENT = "unknown";
+const PARENT_DIRECTORY = "..";
 
 type CommandFailedAction = Extract<EngineAction, { readonly kind: "command-failed" }>;
 
@@ -86,12 +95,18 @@ interface RequestScope {
   readonly profile: HostProfile;
   readonly env: NodeJS.ProcessEnv;
   readonly projectDir: string | undefined;
+  readonly eventCwd: string | undefined;
   readonly sessionId: string | undefined;
   readonly now: string;
 }
 
 interface HookScope extends RequestScope {
   readonly projectDir: string;
+}
+
+interface RecallLocation {
+  readonly projectDir: string;
+  readonly projectId: string;
 }
 
 interface Selection {
@@ -422,7 +437,7 @@ function contextLines(parts: readonly string[]): string {
 }
 
 function promptText(scope: HookScope, prompt: string): Promise<string> {
-  const projectId = resolveProjectId(scope.projectDir);
+  const { projectId } = recallLocation(scope, scope.eventCwd);
   return withDatabase(scope.config, async (opened) => {
     const recallOn = recallEnabled(opened.db, projectId);
     const recall = recallOn ? await promptRecall(opened, scope, projectId, prompt) : "";
@@ -464,9 +479,61 @@ async function toolRecall(
   });
 }
 
+function toolDirectory(target: ToolTarget, scope: HookScope): string | undefined {
+  switch (target.kind) {
+    case "command":
+      return scope.eventCwd;
+    case "files": {
+      const [first] = target.paths;
+      return first === undefined ? undefined : dirname(resolve(scope.projectDir, first));
+    }
+    case "none":
+      return undefined;
+  }
+}
+
+function nearestExistingDirectory(path: string): string | undefined {
+  let directory = path;
+  while (statSync(directory, { throwIfNoEntry: false })?.isDirectory() !== true) {
+    const parent = dirname(directory);
+    if (parent === directory) {
+      return undefined;
+    }
+    directory = parent;
+  }
+  return directory;
+}
+
+function isWithin(directory: string, root: string): boolean {
+  const path = relative(root, directory);
+  return path === "" || (!path.startsWith(PARENT_DIRECTORY) && !isAbsolute(path));
+}
+
+function sessionLocation(scope: HookScope): RecallLocation {
+  return { projectDir: scope.projectDir, projectId: resolveProjectId(scope.projectDir) };
+}
+
+function recallLocation(scope: HookScope, workDirectory: string | undefined): RecallLocation {
+  const existing =
+    workDirectory === undefined ? undefined : nearestExistingDirectory(workDirectory);
+  if (existing === undefined) {
+    return sessionLocation(scope);
+  }
+  const sessionRoot = realpathSync(scope.projectDir);
+  const workRoot = realpathSync(existing);
+  const repository = workRoot === sessionRoot ? undefined : repositoryOf(workRoot);
+  if (repository === undefined) {
+    return sessionLocation(scope);
+  }
+  return {
+    projectDir: isWithin(sessionRoot, repository.root) ? scope.projectDir : repository.root,
+    projectId: repository.projectId,
+  };
+}
+
 function toolText(scope: HookScope, target: ToolTarget): Promise<string> {
-  const lookup = targetLookup(target, scope.projectDir);
-  const projectId = resolveProjectId(scope.projectDir);
+  const { projectDir, projectId } = recallLocation(scope, toolDirectory(target, scope));
+  const lookup = targetLookup(target, projectDir);
   return withDatabase(scope.config, async (opened) => {
     const recallOn = recallEnabled(opened.db, projectId);
     const recall = recallOn ? await toolRecall(opened, scope, projectId, lookup) : "";
@@ -564,7 +631,7 @@ function failedToolText(scope: HookScope, action: CommandFailedAction): Promise<
   const failure: CommandFailure = {
     sessionId,
     head,
-    projectId: resolveProjectId(scope.projectDir),
+    projectId: recallLocation(scope, scope.eventCwd).projectId,
     error: action.error,
   };
   return withDatabase(scope.config, async (opened) => {
@@ -672,6 +739,7 @@ async function performRequest(
     profile,
     env,
     projectDir,
+    eventCwd: request.cwd,
     sessionId: request.sessionId,
     now,
   };

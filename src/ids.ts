@@ -25,6 +25,11 @@ export interface ProjectLocation {
   readonly gitCommonDir: string | undefined;
 }
 
+export interface Repository {
+  readonly root: string;
+  readonly projectId: string;
+}
+
 export interface LocationFacts extends ProjectLocation {
   readonly dubiousRepository: string | undefined;
   readonly branch: string | undefined;
@@ -70,6 +75,29 @@ export function collectLocationFacts(dir: string): LocationFacts {
 
 export function resolveProjectId(dir: string): string {
   return projectIdentity(collectLocationFacts(dir));
+}
+
+export function repositoryOf(dir: string): Repository | undefined {
+  const lines = topLevelAndCommonDir(dir)?.trimEnd().split("\n");
+  const [root, commonDir] = lines ?? [];
+  if (lines?.length !== LOCATION_LINE_COUNT || root === undefined || commonDir === undefined) {
+    return undefined;
+  }
+  return {
+    root: realpathSync(root),
+    projectId: projectIdentity({ realpath: root, gitCommonDir: realpathSync(commonDir) }),
+  };
+}
+
+function topLevelAndCommonDir(dir: string): string | undefined {
+  try {
+    return revParse(dir, "--show-toplevel", "--git-common-dir");
+  } catch (error) {
+    if (gitNotInstalled(error) || gitRejectedDirectory(error)) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 function headBranch(gitDir: string): string | undefined {
