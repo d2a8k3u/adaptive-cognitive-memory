@@ -44,12 +44,12 @@ function bashActions(input: HostInput): EngineAction[] {
   }
 }
 
-function fileTarget(args: unknown, cwd: string | undefined): ToolTarget {
+function fileTarget(tool: string, args: unknown, cwd: string | undefined): ToolTarget {
   const filePath = stringField(fieldOf(args, "filePath"));
   if (filePath === undefined) {
     return { kind: "none" };
   }
-  return { kind: "files", paths: [cwd === undefined ? filePath : resolve(cwd, filePath)] };
+  return { kind: "files", tool, paths: [cwd === undefined ? filePath : resolve(cwd, filePath)] };
 }
 
 function toolActions(input: HostInput, cwd: string | undefined): EngineAction[] | undefined {
@@ -61,7 +61,7 @@ function toolActions(input: HostInput, cwd: string | undefined): EngineAction[] 
     return bashActions(input);
   }
   if (FILE_TOOLS.has(tool)) {
-    return [{ kind: "tool-recall", target: fileTarget(input.args, cwd) }];
+    return [{ kind: "tool-recall", target: fileTarget(tool, input.args, cwd) }];
   }
   if (tool === FEEDBACK_TOOL) {
     return [{ kind: "feedback-receipt", toolInput: input.args }];

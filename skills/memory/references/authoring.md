@@ -18,7 +18,7 @@ The server rejects what no recall path can match; its message names the fix. For
 An anchor matches exactly what a hook derives before the tool call:
 
 - before Bash, a command head of at most 3 words (`pytest`, `git commit`, `docker exec django`), also inside `bash -c`;
-- before Read, Edit or Write, the project-relative path (`billing/tax.py`), a directory prefix ending in `/` (`migrations/versions/`), the basename with or without its extension (`pyproject.toml`, `Dockerfile`) or an extension (`.vue`); an extension fires on every file of that type, so keep it for rules that hold for all of them (guidance);
+- before Read, Edit or Write, the tool name, the project-relative path (`billing/tax.py`), a directory prefix ending in `/` (`migrations/versions/`), the basename with or without its extension (`pyproject.toml`, `Dockerfile`) or an extension (`.vue`); an extension fires on every file of that type, so keep it for rules that hold for all of them (guidance);
 - an upper-case ticket id as it appears in the branch (`TOUCH-4945`);
 - an error code or class name (`ENOENT`, `ModuleNotFoundError`).
 

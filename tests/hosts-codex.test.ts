@@ -86,7 +86,10 @@ describe("codexRequest", () => {
         tool_input: { command: UPDATE_PATCH.join("\n") },
       },
       expected: projectRequest("PreToolUse", [
-        { kind: "tool-recall", target: { kind: "files", paths: ["src/a.ts"] } },
+        {
+          kind: "tool-recall",
+          target: { kind: "files", tool: "apply_patch", paths: ["src/a.ts"] },
+        },
       ]),
     },
     {

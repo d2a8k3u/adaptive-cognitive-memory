@@ -37,12 +37,12 @@ function bashActions(input) {
             return [recall];
     }
 }
-function fileTarget(args, cwd) {
+function fileTarget(tool, args, cwd) {
     const filePath = (0, request_1.stringField)((0, request_1.fieldOf)(args, "filePath"));
     if (filePath === undefined) {
         return { kind: "none" };
     }
-    return { kind: "files", paths: [cwd === undefined ? filePath : (0, node_path_1.resolve)(cwd, filePath)] };
+    return { kind: "files", tool, paths: [cwd === undefined ? filePath : (0, node_path_1.resolve)(cwd, filePath)] };
 }
 function toolActions(input, cwd) {
     const tool = (0, request_1.stringField)(input.tool);
@@ -53,7 +53,7 @@ function toolActions(input, cwd) {
         return bashActions(input);
     }
     if (FILE_TOOLS.has(tool)) {
-        return [{ kind: "tool-recall", target: fileTarget(input.args, cwd) }];
+        return [{ kind: "tool-recall", target: fileTarget(tool, input.args, cwd) }];
     }
     if (tool === FEEDBACK_TOOL) {
         return [{ kind: "feedback-receipt", toolInput: input.args }];

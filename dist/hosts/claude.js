@@ -15,10 +15,13 @@ function toolTarget(toolName, toolInput) {
     if (toolName === BASH_TOOL) {
         return { kind: "command", toolInput };
     }
-    const filePath = toolName !== undefined && FILE_TOOLS.has(toolName)
-        ? (0, request_1.stringField)((0, request_1.fieldOf)(toolInput, "file_path"))
-        : undefined;
-    return filePath === undefined ? { kind: "none" } : { kind: "files", paths: [filePath] };
+    if (toolName === undefined || !FILE_TOOLS.has(toolName)) {
+        return { kind: "none" };
+    }
+    const filePath = (0, request_1.stringField)((0, request_1.fieldOf)(toolInput, "file_path"));
+    return filePath === undefined
+        ? { kind: "none" }
+        : { kind: "files", tool: toolName, paths: [filePath] };
 }
 function launchedInBackground(toolInput) {
     return (0, request_1.fieldOf)(toolInput, "run_in_background") === true;

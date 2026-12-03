@@ -39,7 +39,9 @@ function toolTarget(toolName, toolInput) {
         return { kind: "command", toolInput };
     }
     const patch = toolName === PATCH_TOOL ? (0, request_1.stringField)((0, request_1.fieldOf)(toolInput, "command")) : undefined;
-    return patch === undefined ? { kind: "none" } : { kind: "files", paths: patchedFiles(patch) };
+    return patch === undefined
+        ? { kind: "none" }
+        : { kind: "files", tool: PATCH_TOOL, paths: patchedFiles(patch) };
 }
 function postToolActions(toolName, toolInput) {
     if (toolName === FEEDBACK_TOOL) {

@@ -456,10 +456,14 @@ export function commandHead(toolInput: unknown): string | undefined {
 
 export type ToolTarget =
   | { readonly kind: "command"; readonly toolInput: unknown }
-  | { readonly kind: "files"; readonly paths: readonly string[] }
+  | { readonly kind: "files"; readonly tool: string; readonly paths: readonly string[] }
   | { readonly kind: "none" };
 
-function filesLookup(paths: readonly string[], projectDir: string): ToolLookup | undefined {
+function filesLookup(
+  tool: string,
+  paths: readonly string[],
+  projectDir: string,
+): ToolLookup | undefined {
   const lookups = paths
     .slice(0, MAX_COMMAND_SEGMENTS)
     .flatMap((path) => pathLookup(path, projectDir) ?? []);
@@ -467,7 +471,7 @@ function filesLookup(paths: readonly string[], projectDir: string): ToolLookup |
     return undefined;
   }
   return {
-    anchors: [...new Set(lookups.flatMap((lookup) => lookup.anchors))],
+    anchors: [...new Set([tool, ...lookups.flatMap((lookup) => lookup.anchors)])],
     tokens: [...new Set(lookups.flatMap((lookup) => lookup.tokens))],
   };
 }
@@ -479,7 +483,7 @@ export function targetLookup(target: ToolTarget, projectDir: string): ToolLookup
       return command === undefined ? undefined : bashLookup(command, projectDir);
     }
     case "files":
-      return filesLookup(target.paths, projectDir);
+      return filesLookup(target.tool, target.paths, projectDir);
     case "none":
       return undefined;
   }
