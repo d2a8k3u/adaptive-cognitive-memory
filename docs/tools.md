@@ -24,3 +24,5 @@ Invalid input returns `{error: {field, message}}` and persists nothing. An ancho
 The bundled `memory` skill tells the agent when and how to store, recall and curate memories.
 
 The bundled `memory-curate` skill reviews the memory with the user: status, hypotheses, stale facts, wrong scope, recall keys, then the counts before and after. It proposes each change and deletes, supersedes or updates nothing until the user confirms.
+
+The bundled `memory-anchor` skill adds anchors to the active procedures and constraints that have none, procedures first, so they come back before the tool call they are about. It proposes anchors in batches of at most 10 and updates nothing until the user approves the batch. A memory that no command, path or error stands for is skipped with the reason, so `unanchored` in `memory_status` keeps counting it.

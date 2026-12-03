@@ -111,6 +111,7 @@ The plugin targets the v1 plugin API of OpenCode 1.18.31.
    mkdir -p ~/.agents/skills
    ln -s "<root>/skills/memory" ~/.agents/skills/memory
    ln -s "<root>/skills/memory-curate" ~/.agents/skills/memory-curate
+   ln -s "<root>/skills/memory-anchor" ~/.agents/skills/memory-anchor
    ```
 
 5. Check the install with the doctor line in [Commands and CLI](cli.md#opencode).

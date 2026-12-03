@@ -74,7 +74,7 @@ Codex has no failure capture, no recall after a failed command and no statusline
 - [Recall](docs/recall.md): what the agent sees, when each hook recalls and on which host event, turning recall off, branch-aware session start, recall after a failed Bash command
 - [Evaluation](docs/evaluation.md): how recall is measured, the current results and how to rerun them
 - [Capture](docs/capture.md): the two-phase store, capture moments, the Stop checkpoint and what the hooks print
-- [MCP tools and skills](docs/tools.md): every `memory_*` tool with its arguments and result, and the `memory-curate` skill
+- [MCP tools and skills](docs/tools.md): every `memory_*` tool with its arguments and result, and the `memory-curate` and `memory-anchor` skills
 - [Commands and CLI](docs/cli.md): the per-host `doctor`, `recall on|off` and `statusline` lines, `store move`, export, import, re-embedding and the doctor checks
 - [Statusline badge](docs/statusline.md): the opt-in Claude Code badge and the line for your statusline script
 - [Configuration](docs/configuration.md): plugin options, `ACM_DATA_DIR`, `ACM_HOST`, environment variables and Claude Code's native auto memory
