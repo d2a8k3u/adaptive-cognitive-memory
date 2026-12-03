@@ -115,6 +115,13 @@ function optionalInt(args, field, min, max) {
     }
     return value;
 }
+function optionalBoolean(args, field) {
+    const value = args[field];
+    if (value === undefined || typeof value === "boolean") {
+        return value;
+    }
+    return fieldError(field, `${field} must be true or false`);
+}
 function authoringError(problem) {
     return problem === undefined ? undefined : fieldError(problem.field, problem.message);
 }
@@ -380,6 +387,10 @@ function parseListArgs(args, projectId) {
     if (isToolError(scope)) {
         return scope;
     }
+    const anchored = optionalBoolean(args, "anchored");
+    if (isToolError(anchored)) {
+        return anchored;
+    }
     const before = optionalCursor(args);
     if (isToolError(before)) {
         return before;
@@ -394,7 +405,7 @@ function parseListArgs(args, projectId) {
     }
     return {
         partition,
-        filters: { state, kind, type, scope },
+        filters: { state, kind, type, scope, anchored },
         before,
         limit: limit ?? listing_1.LIST_LIMIT_DEFAULT,
     };
@@ -595,7 +606,7 @@ exports.TOOL_DEFINITIONS = [
     },
     {
         name: "memory_list",
-        description: 'List memories newest first, without content. For the next page pass next_cursor as before; project "all" lists every project read-only.',
+        description: 'Memories newest first, no content. Next page: before=next_cursor. project "all" lists every project read-only.',
         inputSchema: {
             type: "object",
             properties: {
@@ -603,6 +614,7 @@ exports.TOOL_DEFINITIONS = [
                 kind: KIND_PROPERTY,
                 type: TYPE_PROPERTY,
                 scope: SCOPE_PROPERTY,
+                anchored: { type: "boolean" },
                 before: ID_PROPERTY,
                 limit: { type: "integer", minimum: 1, maximum: listing_1.LIST_LIMIT_MAX },
                 project: { type: "string", enum: [ALL_PROJECTS] },

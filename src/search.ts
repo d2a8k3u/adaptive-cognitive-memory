@@ -1,3 +1,4 @@
+import { STORED_ANCHOR_LIST } from "./db/anchors";
 import type { Db } from "./db/database";
 import { clearEmbeddingTimeout, recordEmbeddingTimeout } from "./db/health";
 import { VISIBLE_TO_PROJECT } from "./db/visibility";
@@ -391,7 +392,7 @@ function memoriesByIds(db: Db, ids: readonly string[], now: string): StoredMemor
 function anchorMembership(anchorCount: number): string {
   const placeholders = Array.from({ length: anchorCount }, () => "?").join(", ");
   return `EXISTS (
-    SELECT 1 FROM json_each(CASE WHEN json_valid(m.anchors) THEN m.anchors ELSE '[]' END)
+    SELECT 1 FROM json_each(${STORED_ANCHOR_LIST})
     WHERE value IN (${placeholders})
   )`;
 }

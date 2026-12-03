@@ -632,6 +632,7 @@ describe("browse and curate docs", () => {
     const row = docLine("tools.md", "| `memory_list` |");
 
     expect(row).toContain("`state`, `kind`, `type`, `scope`");
+    expect(row).toContain("`anchored` (`false` lists only memories without anchors");
     expect(row).toContain("`before` (the `next_cursor` of the previous page)");
     expect(row).toContain(`\`limit\` (1–${LIST_LIMIT_MAX}, default ${LIST_LIMIT_DEFAULT})`);
     expect(row).toContain('`project: "all"` lists every project\'s memories read-only');

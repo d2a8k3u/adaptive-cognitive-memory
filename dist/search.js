@@ -11,6 +11,7 @@ exports.sessionEarlierMemories = sessionEarlierMemories;
 exports.ticketCandidates = ticketCandidates;
 exports.promptCandidates = promptCandidates;
 exports.toolCandidates = toolCandidates;
+const anchors_1 = require("./db/anchors");
 const health_1 = require("./db/health");
 const visibility_1 = require("./db/visibility");
 const embeddings_1 = require("./embeddings");
@@ -212,7 +213,7 @@ function memoriesByIds(db, ids, now) {
 function anchorMembership(anchorCount) {
     const placeholders = Array.from({ length: anchorCount }, () => "?").join(", ");
     return `EXISTS (
-    SELECT 1 FROM json_each(CASE WHEN json_valid(m.anchors) THEN m.anchors ELSE '[]' END)
+    SELECT 1 FROM json_each(${anchors_1.STORED_ANCHOR_LIST})
     WHERE value IN (${placeholders})
   )`;
 }
