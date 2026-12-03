@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 (2026-12-03)
+
+- Recall on a prompt, before a tool call and after a failed command follows the repository being worked in: a session opened in a folder above several repositories recalls each repository's memories when it edits a file there or works from inside it.
+- `memory_store`, `memory_search`, `memory_list`, `memory_update`, `memory_delete` and `memory_relate` take `project_dir`, a directory inside a git repository, so a lesson about another repository than the session's is stored and changed in that repository's project.
+- `memory_get` and `memory_feedback` accept the full id of any project's memory, so a memory recalled from the repository being worked in can be read and judged. Changing it from another session needs its `project_dir`.
+- A command run through `bash -c`, `sh -c`, `zsh -c`, `docker exec`, `docker compose exec` or `docker-compose exec` recalls memories anchored on its inner command head, options before `-c` or `exec` included (`bash -o pipefail -c`, `docker compose -f test.yml exec`), and the container head (`docker exec django`) matches even with options before the container name.
+- Read, Edit and Write also match an anchor equal to the tool name as the host calls it: `Edit` on Claude Code, `edit` on OpenCode, `apply_patch` on Codex.
+- Storing a procedure or constraint without anchors returns a `warning`, because it never comes back before a tool call.
+
 ## 1.0.0 (2026-11-29)
 
 - Breaking: this repository is no longer a plugin marketplace. Claude Code and Codex install from `d2a8k3u-construct` in [claude-marketplace](https://github.com/d2a8k3u/claude-marketplace). If you installed from the repository marketplace, [move your install](#move-from-the-repository-marketplace): Claude Code stops loading it after the next refresh of that marketplace, and Codex keeps the version you have but cannot upgrade it. Installs from `construct` or `d2a8k3u-construct` and OpenCode clones need no change.
