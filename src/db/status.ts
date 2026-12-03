@@ -1,3 +1,4 @@
+import { TOOL_STEP_KINDS } from "../authoring";
 import { PINNED_KINDS } from "../session";
 import {
   type InjectionFact,
@@ -8,8 +9,10 @@ import {
   type RecallEventCount,
   STATUS_LIST_LIMIT,
   type StatusFacts,
+  type UnanchoredCount,
   VERDICT_COVERAGE_WINDOW,
 } from "../status";
+import { WITHOUT_ANCHORS } from "./anchors";
 import type { Db } from "./database";
 import { recallEnabled } from "./projects";
 import { VISIBLE_TO_PROJECT } from "./visibility";
@@ -21,6 +24,18 @@ function memoryCounts(db: Db, projectId: string): MemoryCount[] {
        WHERE ${VISIBLE_TO_PROJECT} GROUP BY m.scope, m.state, m.kind`,
     )
     .all(projectId) as MemoryCount[];
+}
+
+function unanchoredCounts(db: Db, projectId: string): UnanchoredCount[] {
+  const toolStepKinds = TOOL_STEP_KINDS.map(() => "?").join(", ");
+  return db
+    .prepare(
+      `SELECT m.scope, m.kind, count(*) AS count FROM memories m
+       WHERE ${VISIBLE_TO_PROJECT} AND m.state = 'active' AND m.kind IN (${toolStepKinds})
+         AND ${WITHOUT_ANCHORS}
+       GROUP BY m.scope, m.kind ORDER BY m.scope, m.kind`,
+    )
+    .all(projectId, ...TOOL_STEP_KINDS) as UnanchoredCount[];
 }
 
 function transitionCounts(db: Db, projectId: string): ReasonCount[] {
@@ -92,6 +107,7 @@ export function statusFacts(db: Db, projectId: string): StatusFacts {
     projectId,
     recallEnabled: recallEnabled(db, projectId),
     memoryCounts: memoryCounts(db, projectId),
+    unanchoredCounts: unanchoredCounts(db, projectId),
     transitionCounts: transitionCounts(db, projectId),
     recallEvents: recallEventCounts(db),
     receiptInjections: receiptInjections(db),

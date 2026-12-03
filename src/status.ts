@@ -1,3 +1,4 @@
+import { TOOL_STEP_KINDS, type ToolStepKind } from "./authoring";
 import type { SignalKind } from "./capture";
 import { RECALL_EVENT_NAMES, type RecallEventName } from "./db/events";
 import {
@@ -19,6 +20,12 @@ export interface MemoryCount {
   readonly scope: MemoryScope;
   readonly state: MemoryState;
   readonly kind: MemoryKind;
+  readonly count: number;
+}
+
+export interface UnanchoredCount {
+  readonly scope: MemoryScope;
+  readonly kind: ToolStepKind;
   readonly count: number;
 }
 
@@ -56,6 +63,7 @@ export interface StatusFacts {
   readonly projectId: string;
   readonly recallEnabled: boolean;
   readonly memoryCounts: readonly MemoryCount[];
+  readonly unanchoredCounts: readonly UnanchoredCount[];
   readonly transitionCounts: readonly ReasonCount[];
   readonly recallEvents: readonly RecallEventCount[];
   readonly receiptInjections: { readonly memories: number; readonly neverUsed: number };
@@ -66,10 +74,12 @@ export interface StatusFacts {
 
 type KindCounts = Record<MemoryKind, number>;
 type StateCounts = Record<MemoryState, KindCounts>;
+type ToolStepCounts = Record<ToolStepKind, number>;
 
 export interface StatusReport {
   readonly project: { readonly id: string; readonly recall: "on" | "off" };
   readonly memories: Record<MemoryScope, StateCounts>;
+  readonly unanchored: Record<MemoryScope, ToolStepCounts>;
   readonly transitions: Record<string, number>;
   readonly recall_events: {
     readonly window: number;
@@ -123,6 +133,15 @@ function stateCounts(counts: readonly MemoryCount[], scope: MemoryScope): StateC
   ) as StateCounts;
 }
 
+function unanchoredCounts(counts: readonly UnanchoredCount[], scope: MemoryScope): ToolStepCounts {
+  return Object.fromEntries(
+    TOOL_STEP_KINDS.map((kind) => [
+      kind,
+      counts.find((row) => row.scope === scope && row.kind === kind)?.count ?? 0,
+    ]),
+  ) as ToolStepCounts;
+}
+
 function ageSeconds(openedAt: string, now: string): number {
   return Math.floor((Date.parse(now) - Date.parse(openedAt)) / MS_PER_SECOND);
 }
@@ -151,6 +170,9 @@ export function statusReport(facts: StatusFacts, now: string): StatusReport {
     memories: Object.fromEntries(
       MEMORY_SCOPES.map((scope) => [scope, stateCounts(facts.memoryCounts, scope)]),
     ) as Record<MemoryScope, StateCounts>,
+    unanchored: Object.fromEntries(
+      MEMORY_SCOPES.map((scope) => [scope, unanchoredCounts(facts.unanchoredCounts, scope)]),
+    ) as Record<MemoryScope, ToolStepCounts>,
     transitions: Object.fromEntries(facts.transitionCounts.map((row) => [row.reason, row.count])),
     recall_events: {
       window: RECALL_RATE_WINDOW,

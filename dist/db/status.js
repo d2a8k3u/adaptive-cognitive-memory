@@ -1,8 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.statusFacts = statusFacts;
+const authoring_1 = require("../authoring");
 const session_1 = require("../session");
 const status_1 = require("../status");
+const anchors_1 = require("./anchors");
 const projects_1 = require("./projects");
 const visibility_1 = require("./visibility");
 function memoryCounts(db, projectId) {
@@ -10,6 +12,15 @@ function memoryCounts(db, projectId) {
         .prepare(`SELECT m.scope, m.state, m.kind, count(*) AS count FROM memories m
        WHERE ${visibility_1.VISIBLE_TO_PROJECT} GROUP BY m.scope, m.state, m.kind`)
         .all(projectId);
+}
+function unanchoredCounts(db, projectId) {
+    const toolStepKinds = authoring_1.TOOL_STEP_KINDS.map(() => "?").join(", ");
+    return db
+        .prepare(`SELECT m.scope, m.kind, count(*) AS count FROM memories m
+       WHERE ${visibility_1.VISIBLE_TO_PROJECT} AND m.state = 'active' AND m.kind IN (${toolStepKinds})
+         AND ${anchors_1.WITHOUT_ANCHORS}
+       GROUP BY m.scope, m.kind ORDER BY m.scope, m.kind`)
+        .all(projectId, ...authoring_1.TOOL_STEP_KINDS);
 }
 function transitionCounts(db, projectId) {
     return db
@@ -62,6 +73,7 @@ function statusFacts(db, projectId) {
         projectId,
         recallEnabled: (0, projects_1.recallEnabled)(db, projectId),
         memoryCounts: memoryCounts(db, projectId),
+        unanchoredCounts: unanchoredCounts(db, projectId),
         transitionCounts: transitionCounts(db, projectId),
         recallEvents: recallEventCounts(db),
         receiptInjections: receiptInjections(db),

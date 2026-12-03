@@ -50,7 +50,8 @@ const GLOB_MARK = /[*?]/;
 const CONFLICT_KEY_MESSAGE = `conflict_key must be namespace.topic naming the slot — lowercase, dotted, at most ${CONFLICT_KEY_MAX_CHARS} characters, with namespace one of ${CONFLICT_KEY_NAMESPACES.join(", ")} — such as project.primary_database or team.reviewers`;
 const ANCHORS_SHAPE_MESSAGE = `anchors must be a list of at most ${ANCHORS_MAX_ITEMS} non-empty strings of at most ${ANCHOR_MAX_CHARS} characters`;
 const QUESTIONS_SHAPE_MESSAGE = `questions must be a list of at most ${QUESTIONS_MAX_ITEMS} non-empty strings of at most ${QUESTION_MAX_CHARS} characters`;
-const TOOL_STEP_KINDS: readonly MemoryKind[] = ["procedure", "constraint"];
+export const TOOL_STEP_KINDS = ["procedure", "constraint"] as const satisfies readonly MemoryKind[];
+export type ToolStepKind = (typeof TOOL_STEP_KINDS)[number];
 const UNANCHORED_WARNING =
   "this memory has no anchors, so it never comes back before a tool call; add the command head, path or tool name the lesson applies to with memory_update";
 const REDACTED_ANCHOR_FAULT =
@@ -159,7 +160,11 @@ export function unanchoredWarning(
   kind: MemoryKind,
   anchors: readonly string[],
 ): string | undefined {
-  return anchors.length === 0 && TOOL_STEP_KINDS.includes(kind) ? UNANCHORED_WARNING : undefined;
+  return anchors.length === 0 && isToolStepKind(kind) ? UNANCHORED_WARNING : undefined;
+}
+
+function isToolStepKind(kind: MemoryKind): kind is ToolStepKind {
+  return TOOL_STEP_KINDS.some((toolStepKind) => toolStepKind === kind);
 }
 
 export function redactedAnchorProblem(
