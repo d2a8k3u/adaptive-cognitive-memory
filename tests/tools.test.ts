@@ -752,6 +752,38 @@ describe("tools", () => {
     expect(immutable.error.message).toMatch(/revoked and immutable/);
   });
 
+  describe("unanchored warning", () => {
+    it.each([
+      { kind: "procedure", type: "procedural", warned: true },
+      { kind: "constraint", type: "semantic", warned: true },
+      { kind: "fact", type: "semantic", warned: false },
+    ])("warns on storing a $kind without anchors: $warned", async ({ kind, type, warned }) => {
+      const stored = await memoryStore(openDeps(), storeArgs({ kind, type }));
+      expect(stored).toEqual(
+        warned
+          ? {
+              id: expect.any(String),
+              action: "created",
+              warning: expect.stringContaining("anchor"),
+            }
+          : { id: expect.any(String), action: "created" },
+      );
+    });
+
+    it("warns when an update removes the last anchor of a procedure", async () => {
+      const deps = openDeps();
+      const id = await storedId(deps, storeArgs({ anchors: ["scripts/release.sh"] }));
+
+      const updated = await memoryUpdate(deps, { id, anchors: [] });
+
+      expect(updated).toMatchObject({
+        id,
+        anchors: [],
+        warning: expect.stringContaining("anchor"),
+      });
+    });
+  });
+
   describe("memory_update recall keys", () => {
     it.each([
       { name: "an absolute path", keys: { anchors: ["/Users/me/app/billing/tax.py"] } },

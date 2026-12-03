@@ -8,6 +8,7 @@ import {
   KEYWORDS_MAX_CHARS,
   QUESTION_MAX_CHARS,
   QUESTIONS_MAX_ITEMS,
+  unanchoredWarning,
   VALUE_TEXT_MAX_CHARS,
 } from "./authoring";
 import {
@@ -55,6 +56,7 @@ import {
   MEMORY_SCOPES,
   MEMORY_STATES,
   MEMORY_TYPES,
+  type MemoryKind,
   RESOLUTION_ACTIONS,
   type ResolutionAction,
 } from "./policy";
@@ -384,12 +386,29 @@ function parseStoreArgs(args: Record<string, unknown>): StoreInput | ToolErrorVa
   };
 }
 
+interface Warned {
+  warning?: string;
+}
+
+const ROW_WRITING_ACTIONS: ReadonlySet<StoreResult["action"]> = new Set(["created", "superseded"]);
+
+function withUnanchoredWarning<T extends object>(
+  result: T,
+  memory: { readonly kind: MemoryKind; readonly anchors: readonly string[] },
+): T & Warned {
+  const warning = unanchoredWarning(memory.kind, memory.anchors);
+  return warning === undefined ? result : { ...result, warning };
+}
+
 function storeToolResult(
   outcome: StoreOutcome,
-): StoreResult | NeedsResolutionValue | ToolErrorValue {
+  input: StoreInput,
+): (StoreResult & Warned) | NeedsResolutionValue | ToolErrorValue {
   switch (outcome.outcome) {
     case "written":
-      return outcome.result;
+      return ROW_WRITING_ACTIONS.has(outcome.result.action)
+        ? withUnanchoredWarning(outcome.result, input)
+        : outcome.result;
     case "needs_resolution":
       return {
         status: "needs_resolution",
@@ -404,7 +423,7 @@ function storeToolResult(
 export async function memoryStore(
   deps: ToolDeps,
   args: Record<string, unknown>,
-): Promise<StoreResult | NeedsResolutionValue | ToolErrorValue> {
+): Promise<(StoreResult & Warned) | NeedsResolutionValue | ToolErrorValue> {
   const input = parseStoreArgs(args);
   if (isToolError(input)) {
     return input;
@@ -420,7 +439,7 @@ export async function memoryStore(
     );
   }
   return rejectionsAsToolErrors(async () =>
-    storeToolResult(await store(deps.env, input, deps.projectId)),
+    storeToolResult(await store(deps.env, input, deps.projectId), input),
   );
 }
 
@@ -561,7 +580,7 @@ export async function memoryGet(
 export async function memoryUpdate(
   deps: ToolDeps,
   args: Record<string, unknown>,
-): Promise<MemoryRecord | ToolErrorValue> {
+): Promise<(MemoryRecord & Warned) | ToolErrorValue> {
   const id = requiredString(args, "id", ID_MAX_CHARS);
   if (isToolError(id)) {
     return id;
@@ -606,7 +625,10 @@ export async function memoryUpdate(
       },
     };
   }
-  return rejectionsAsToolErrors(() => updateMemory(deps.env, visibleId(deps, id), edits));
+  return rejectionsAsToolErrors(async () => {
+    const updated = await updateMemory(deps.env, visibleId(deps, id), edits);
+    return withUnanchoredWarning(updated, updated);
+  });
 }
 
 export async function memoryDelete(
