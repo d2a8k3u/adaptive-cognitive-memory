@@ -19,6 +19,7 @@ interface ListSeed {
   readonly kind?: MemoryKind;
   readonly type?: MemoryType;
   readonly title?: string;
+  readonly anchors?: string;
 }
 
 const openedDbs: OpenedDb[] = [];
@@ -53,8 +54,8 @@ function openDeps(): ToolDeps {
 function insertRows(db: Db, seeds: readonly ListSeed[]): void {
   const insert = db.prepare(
     `INSERT INTO memories (id, type, kind, scope, project_id, title, abstract, content, state,
-       importance, valid_from, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0.5, '2026-10-01T00:00:00.000Z',
+       anchors, importance, valid_from, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.5, '2026-10-01T00:00:00.000Z',
        '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`,
   );
   for (const seed of seeds) {
@@ -68,6 +69,7 @@ function insertRows(db: Db, seeds: readonly ListSeed[]): void {
       `abstract of ${seed.id}`,
       `content of ${seed.id}`,
       seed.state ?? "active",
+      seed.anchors ?? "",
     );
   }
 }
@@ -106,6 +108,23 @@ describe("memory_list", () => {
     ]);
 
     expect(idsOf(await listed(deps, filters))).toEqual(ids);
+  });
+
+  it("lists a memory stored with an empty anchor list or none at all as without anchors", async () => {
+    const deps = openDeps();
+    insertRows(deps.env.db, [
+      { id: listId(1), anchors: "" },
+      { id: listId(2), anchors: "[]" },
+      { id: listId(3), anchors: '["pytest"]' },
+    ]);
+
+    const without = await listed(deps, { anchored: false });
+    const anchored = await listed(deps, { anchored: true });
+
+    expect({ without: idsOf(without), anchored: idsOf(anchored) }).toEqual({
+      without: [listId(2), listId(1)],
+      anchored: [listId(3)],
+    });
   });
 
   it("pages 45 rows 20/20/5 by default with strictly descending ids, no gap and no duplicate", async () => {
@@ -167,6 +186,7 @@ describe("memory_list", () => {
     { args: { kind: "rumour" }, field: "kind" },
     { args: { type: "thought" }, field: "type" },
     { args: { scope: "galaxy" }, field: "scope" },
+    { args: { anchored: "false" }, field: "anchored" },
     { args: { project: "x" }, field: "project" },
   ])("rejects $args naming $field before any statement", async ({ args, field }) => {
     const deps = openDeps();

@@ -1,4 +1,5 @@
 import type { MemoryKind, MemoryScope, MemoryState, MemoryType } from "../policy";
+import { WITHOUT_ANCHORS } from "./anchors";
 import type { Db } from "./database";
 import { VISIBLE_TO_PROJECT } from "./visibility";
 
@@ -15,6 +16,7 @@ export interface ListFilters {
   readonly kind?: MemoryKind;
   readonly type?: MemoryType;
   readonly scope?: MemoryScope;
+  readonly anchored?: boolean;
 }
 
 export interface ListRequest {
@@ -71,9 +73,17 @@ function filterConditions(filters: ListFilters): Condition[] {
     ["m.type", filters.type],
     ["m.scope", filters.scope],
   ] as const;
-  return columns.flatMap(([column, value]) =>
+  const columnConditions = columns.flatMap(([column, value]) =>
     value === undefined ? [] : [{ sql: `${column} = ?`, params: [value] }],
   );
+  return [...columnConditions, ...anchorConditions(filters.anchored)];
+}
+
+function anchorConditions(anchored: boolean | undefined): Condition[] {
+  if (anchored === undefined) {
+    return [];
+  }
+  return [{ sql: anchored ? `NOT (${WITHOUT_ANCHORS})` : WITHOUT_ANCHORS, params: [] }];
 }
 
 function cursorConditions(before: string | undefined): Condition[] {

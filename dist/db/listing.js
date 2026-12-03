@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.LIST_PAGE_MAX_CHARS = exports.LIST_LIMIT_MAX = exports.LIST_LIMIT_DEFAULT = void 0;
 exports.boundedPage = boundedPage;
 exports.listMemories = listMemories;
+const anchors_1 = require("./anchors");
 const visibility_1 = require("./visibility");
 exports.LIST_LIMIT_DEFAULT = 20;
 exports.LIST_LIMIT_MAX = 50;
@@ -22,7 +23,14 @@ function filterConditions(filters) {
         ["m.type", filters.type],
         ["m.scope", filters.scope],
     ];
-    return columns.flatMap(([column, value]) => value === undefined ? [] : [{ sql: `${column} = ?`, params: [value] }]);
+    const columnConditions = columns.flatMap(([column, value]) => value === undefined ? [] : [{ sql: `${column} = ?`, params: [value] }]);
+    return [...columnConditions, ...anchorConditions(filters.anchored)];
+}
+function anchorConditions(anchored) {
+    if (anchored === undefined) {
+        return [];
+    }
+    return [{ sql: anchored ? `NOT (${anchors_1.WITHOUT_ANCHORS})` : anchors_1.WITHOUT_ANCHORS, params: [] }];
 }
 function cursorConditions(before) {
     return before === undefined ? [] : [{ sql: "m.id < ?", params: [before] }];
