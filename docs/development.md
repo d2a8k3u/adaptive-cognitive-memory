@@ -10,7 +10,7 @@
 | Recall search, prompt gate and its frozen calibration | `src/search.ts`, `src/gate.ts`, `src/calibration.ts` |
 | Key, anchor and limit rules | `src/authoring.ts`, `src/keys.ts`, `src/cfg.ts` |
 | Database schema and queries | `src/db/` |
-| Bundled skills | `skills/memory/`, `skills/memory-curate/` |
+| Bundled skills | `skills/memory/`, `skills/memory-curate/`, `skills/memory-anchor/` |
 | Plugin manifest and options | `.claude-plugin/plugin.json` |
 | Tests and the host-boundary eval | `tests/`, `tests/eval/`, fixtures in `tests/fixtures/` |
 | Real-session eval | `evals/` |

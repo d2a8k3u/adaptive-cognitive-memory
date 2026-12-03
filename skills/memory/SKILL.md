@@ -69,7 +69,7 @@ A rejection message names the resolution to use instead. An exact duplicate of a
 - Hook recall injects active memories only; `memory_search` also finds memories in `hypothesis` and names each result's `state`.
 - `memory_list` browses memories newest first, without content, filtered by state, kind, type, scope or whether it has anchors (`anchored`); pass its `next_cursor` as `before` for the next page. `project: "all"` shows every project's memories; another project's memory changes only through its `project_dir`.
 - `memory_update` edits title, abstract, content, keywords or anchors, and questions in place; keywords, anchors and questions replace the stored value whole. Revoked memories are immutable, and scope or kind cannot change: store the memory again, then delete the old one. Importance is derived from feedback, never typed.
-- For a full review with the user, use the `memory-curate` skill.
+- For a full review with the user, use the `memory-curate` skill; to anchor the procedures and constraints that have none, the `memory-anchor` skill.
 - `memory_relate` is for load-bearing connections only, at most 20 per memory.
 - `memory_status` shows what the memory holds and does for this project: counts, the recall switch, how often recall injects, open capture moments and the last injections.
 - The user can switch recall off for this project; storing keeps working while it is off.

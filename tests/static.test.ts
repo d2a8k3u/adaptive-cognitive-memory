@@ -553,53 +553,68 @@ describe("authoring standard docs", () => {
   });
 });
 
-const CURATE_SKILL_DIR = join(process.cwd(), "skills", "memory-curate");
-const CURATE_CONFIRMATION =
-  "Propose every change and wait for the user's confirmation before you delete, supersede or update a memory; never run this unattended.";
-const CURATE_CROSS_PROJECT =
-  'A memory that `memory_list` finds only with `project: "all"` belongs to another project: change it from a session in its own project, or pass that repository\'s absolute path as `project_dir` to `memory_update`, `memory_delete` or `memory_relate`.';
+const MAINTENANCE_SKILLS = [
+  {
+    skill: "memory-curate",
+    confirmation:
+      "Propose every change and wait for the user's confirmation before you delete, supersede or update a memory; never run this unattended.",
+    crossProject:
+      'A memory that `memory_list` finds only with `project: "all"` belongs to another project: change it from a session in its own project, or pass that repository\'s absolute path as `project_dir` to `memory_update`, `memory_delete` or `memory_relate`.',
+  },
+  {
+    skill: "memory-anchor",
+    confirmation:
+      "Propose anchors and wait for the user's approval of each batch before you update a memory; never run this unattended.",
+    crossProject:
+      'A memory that `memory_list` finds only with `project: "all"` belongs to another project: anchor it from a session in its own project, or pass that repository\'s absolute path as `project_dir` to `memory_update`.',
+  },
+] as const;
 
-function curateSkill(): string {
-  return readFileSync(join(CURATE_SKILL_DIR, "SKILL.md"), "utf8");
+function skillDir(skill: string): string {
+  return join(process.cwd(), "skills", skill);
+}
+
+function skillText(skill: string): string {
+  return readFileSync(join(skillDir(skill), "SKILL.md"), "utf8");
 }
 
 function frontmatter(text: string): string {
   return text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? "";
 }
 
-describe("memory-curate skill", () => {
-  it("declares the name memory-curate, distinct from the predecessor plugin's memory-maintain, and a description", () => {
-    const header = frontmatter(curateSkill());
+describe.each(MAINTENANCE_SKILLS)("$skill skill", ({ skill, confirmation, crossProject }) => {
+  it("declares its directory name, distinct from the predecessor plugin's memory-maintain, and a description", () => {
+    const header = frontmatter(skillText(skill));
 
     expect({
       name: header.match(/^name: (.+)$/m)?.[1],
       description: (header.match(/^description: >?([\s\S]*)$/m)?.[1] ?? "").trim() !== "",
-    }).toEqual({ name: "memory-curate", description: true });
+    }).toEqual({ name: skill, description: true });
   });
 
   it("names only registered memory tools", () => {
     const registered = new Set(TOOL_DEFINITIONS.map((tool) => tool.name));
-    const named = [...curateSkill().matchAll(/memory_[a-z_]+/g)].map((match) => match[0]);
+    const named = [...skillText(skill).matchAll(/memory_[a-z_]+/g)].map((match) => match[0]);
 
     expect(named.length).toBeGreaterThan(0);
     expect(named.filter((name) => !registered.has(name))).toEqual([]);
   });
 
   it("waits for the user's confirmation and changes another project's memories only through its repository", () => {
-    const text = curateSkill();
+    const text = skillText(skill);
 
     expect({
-      confirmation: text.includes(CURATE_CONFIRMATION),
-      crossProject: text.includes(CURATE_CROSS_PROJECT),
+      confirmation: text.includes(confirmation),
+      crossProject: text.includes(crossProject),
     }).toEqual({ confirmation: true, crossProject: true });
   });
 
   it("links the authoring reference by a path that resolves and restates no limit", () => {
-    const text = curateSkill();
+    const text = skillText(skill);
     const linked = text.match(/\]\(([^)]*memory\/references\/authoring\.md)\)/)?.[1];
 
     expect(text).toContain(AUTHORING_REFERENCE_PATH);
-    expect(linked !== undefined && existsSync(join(CURATE_SKILL_DIR, linked))).toBe(true);
+    expect(linked !== undefined && existsSync(join(skillDir(skill), linked))).toBe(true);
     expect(RENDERED_LIMITS.filter((limit) => text.includes(limit))).toEqual([]);
   });
 });
