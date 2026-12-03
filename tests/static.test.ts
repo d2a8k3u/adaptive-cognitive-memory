@@ -557,7 +557,7 @@ const CURATE_SKILL_DIR = join(process.cwd(), "skills", "memory-curate");
 const CURATE_CONFIRMATION =
   "Propose every change and wait for the user's confirmation before you delete, supersede or update a memory; never run this unattended.";
 const CURATE_CROSS_PROJECT =
-  'A memory that `memory_list` finds only with `project: "all"` belongs to another project: it is read-only here and can be changed only from a session in its own project.';
+  'A memory that `memory_list` finds only with `project: "all"` belongs to another project: change it from a session in its own project, or pass that repository\'s absolute path as `project_dir` to `memory_update`, `memory_delete` or `memory_relate`.';
 
 function curateSkill(): string {
   return readFileSync(join(CURATE_SKILL_DIR, "SKILL.md"), "utf8");
@@ -585,7 +585,7 @@ describe("memory-curate skill", () => {
     expect(named.filter((name) => !registered.has(name))).toEqual([]);
   });
 
-  it("waits for the user's confirmation and keeps other projects' memories read-only", () => {
+  it("waits for the user's confirmation and changes another project's memories only through its repository", () => {
     const text = curateSkill();
 
     expect({
@@ -707,16 +707,16 @@ describe("docs links", () => {
   });
 });
 
-const LIST_TOOL_MAX_CHARS = 600;
+const LIST_TOOL_MAX_CHARS = 650;
 const DESCRIPTION_MAX_CHARS = 4096;
-const ALL_TOOLS_MAX_CHARS = 5500;
+const ALL_TOOLS_MAX_CHARS = 5800;
 
 function definitionChars(tool: ToolDefinition): number {
   return tool.description.length + JSON.stringify(tool.inputSchema).length;
 }
 
-describe("tool definition size (NFR-12)", () => {
-  it("keeps memory_list within 600 characters, every description under 4 096 and all tools within 5 500", () => {
+describe("tool definition size (NFR-12 as amended by NFR-23)", () => {
+  it("keeps memory_list within 650 characters, every description under 4 096 and all tools within 5 800", () => {
     const listTool = TOOL_DEFINITIONS.find((tool) => tool.name === "memory_list");
 
     expect(listTool === undefined ? Infinity : definitionChars(listTool)).toBeLessThanOrEqual(

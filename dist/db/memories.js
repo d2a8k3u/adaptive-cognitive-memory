@@ -5,6 +5,7 @@ exports.deriveAbstract = deriveAbstract;
 exports.passageText = passageText;
 exports.resolveMemoryId = resolveMemoryId;
 exports.resolveVisibleMemoryId = resolveVisibleMemoryId;
+exports.resolveIdOrVisiblePrefix = resolveIdOrVisiblePrefix;
 exports.store = store;
 exports.get = get;
 exports.updateMemory = updateMemory;
@@ -94,6 +95,10 @@ function resolveMemoryId(db, idOrPrefix) {
 }
 function resolveVisibleMemoryId(db, projectId, idOrPrefix) {
     return resolveIdAmong(db, idOrPrefix, { sql: visibility_1.VISIBLE_TO_PROJECT, params: [projectId] });
+}
+function resolveIdOrVisiblePrefix(db, projectId, idOrPrefix) {
+    const exact = db.prepare("SELECT id FROM memories WHERE id = ?").pluck().get(idOrPrefix);
+    return exact ?? resolveIdAmong(db, idOrPrefix, { sql: visibility_1.VISIBLE_TO_PROJECT, params: [projectId] });
 }
 function resolveIdAmong(db, idOrPrefix, among) {
     if (idOrPrefix.length === 0) {

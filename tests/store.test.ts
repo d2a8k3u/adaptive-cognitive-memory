@@ -544,7 +544,6 @@ describe("reasserting a hypothesis memory", () => {
     await store(env, { ...POSTGRES, ...ADD }, PROJECT_ALPHA);
     const postgresId = idByTitle(env, POSTGRES.title);
     recordFeedback(env, {
-      projectId: PROJECT_ALPHA,
       verdicts: { used: [], wrong: [postgresId], not_applicable: [] },
       at: "2026-10-14T10:00:00.000Z",
     });

@@ -1,4 +1,6 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +16,7 @@ import {
   memoryDoctor,
   memoryFeedback,
   memoryGet,
+  memoryList,
   memoryRelate,
   memorySearch,
   memoryStatus,
@@ -126,6 +129,12 @@ function storeArgs(overrides: Record<string, unknown> = {}): Record<string, unkn
     conflict_key: "deploy.rollback",
     ...overrides,
   };
+}
+
+function gitRepository(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "acm-tools-repo-")));
+  execFileSync("git", ["init", "-q", dir], { stdio: "ignore" });
+  return dir;
 }
 
 async function storedId(deps: ToolDeps, args: Record<string, unknown>): Promise<string> {
@@ -752,6 +761,93 @@ describe("tools", () => {
     expect(immutable.error.message).toMatch(/revoked and immutable/);
   });
 
+  describe("project_dir", () => {
+    function repositoryProjectId(repo: string): string {
+      return createHash("sha256").update(join(repo, ".git")).digest("hex").slice(0, 16);
+    }
+
+    it("stores a memory for a directory inside a repository under that repository's project, and search and list find it only there", async () => {
+      const deps = openDeps();
+      const repo = gitRepository();
+      const nested = join(repo, "app");
+      mkdirSync(nested);
+
+      const stored = await memoryStore(
+        deps,
+        storeArgs({ anchors: ["pytest"], project_dir: nested }),
+      );
+      const id = isToolError(stored) || !("id" in stored) ? "" : stored.id;
+      const searched = async (args: Record<string, unknown>) => {
+        const result = await memorySearch(deps, { query: "rollback", ...args });
+        return isToolError(result) ? result : result.results.map((row) => row.id);
+      };
+      const listed = async (args: Record<string, unknown>) => {
+        const result = await memoryList(deps, args);
+        return isToolError(result) ? result : result.rows.map((row) => row.id);
+      };
+
+      expect({
+        projectId: deps.env.db
+          .prepare("SELECT project_id FROM memories WHERE id = ?")
+          .pluck()
+          .get(id),
+        searchedThere: await searched({ project_dir: repo }),
+        searchedHere: await searched({}),
+        listedThere: await listed({ project_dir: repo }),
+        listedHere: await listed({}),
+      }).toEqual({
+        projectId: repositoryProjectId(repo),
+        searchedThere: [id],
+        searchedHere: [],
+        listedThere: [id],
+        listedHere: [],
+      });
+    });
+
+    it.each([
+      { name: "a missing path", dir: () => join(tmpdir(), "acm-missing-dir-never-created") },
+      {
+        name: "a file",
+        dir: () => {
+          const file = join(mkdtempSync(join(tmpdir(), "acm-tools-file-")), "notes.txt");
+          writeFileSync(file, "x");
+          return file;
+        },
+      },
+      { name: "a relative path", dir: () => "touch-stay-back-end" },
+      {
+        name: "a directory outside any git repository",
+        dir: () => mkdtempSync(join(tmpdir(), "acm-tools-plain-")),
+      },
+    ])("rejects $name as project_dir before writing", async ({ dir }) => {
+      const deps = openDeps();
+
+      const stored = await memoryStore(deps, storeArgs({ project_dir: dir() }));
+
+      expect({ stored, rows: rowCount(deps) }).toEqual({
+        stored: { error: { field: "project_dir", message: expect.any(String) } },
+        rows: 0,
+      });
+    });
+
+    it("rejects content restating a line of the CLAUDE.md in project_dir's repository", async () => {
+      const deps = openDeps();
+      const repo = gitRepository();
+      const instructions = join(repo, "CLAUDE.md");
+      writeFileSync(instructions, "- Run database migrations with alembic only, never by hand.\n");
+
+      const stored = await memoryStore(
+        deps,
+        storeArgs({ content: "Run database migrations with Alembic only", project_dir: repo }),
+      );
+
+      expect({ stored, rows: rowCount(deps) }).toEqual({
+        stored: { error: { field: "content", message: expect.stringContaining(instructions) } },
+        rows: 0,
+      });
+    });
+  });
+
   describe("unanchored warning", () => {
     it.each([
       { kind: "procedure", type: "procedural", warned: true },
@@ -1025,80 +1121,105 @@ describe("tools", () => {
       return { deps, foreignId, sharedId };
     }
 
-    it("get answers a project-scoped one as not found, exactly like a missing id, and a user-scoped one", async () => {
-      const { deps, foreignId, sharedId } = await partitions();
-
-      const foreignGet = await memoryGet(deps, { id: foreignId });
-      const sharedGet = await memoryGet(deps, { id: sharedId });
-
-      expect(foreignGet).toEqual({ error: { message: `memory not found: ${foreignId}` } });
-      expect(isToolError(sharedGet) ? sharedGet : sharedGet.id).toBe(sharedId);
-    });
-
-    it("feedback names a project-scoped one as unknown and records nothing", async () => {
+    it("get and feedback reach a project-scoped one by its full id, as recall can inject it into a session of another directory", async () => {
       const { deps, foreignId } = await partitions();
 
-      const foreignFeedback = await memoryFeedback(deps, { used: [foreignId] });
+      const got = await memoryGet(deps, { id: foreignId });
+      const judged = await memoryFeedback(deps, { used: [foreignId] });
 
-      expect(foreignFeedback).toEqual({
-        error: { message: expect.stringMatching(`unknown memory ids ${foreignId}\\.`) },
-      });
-      expect(
-        deps.env.db.prepare("SELECT used_count FROM memories WHERE id = ?").pluck().get(foreignId),
-      ).toBe(0);
+      expect({
+        got: isToolError(got) ? got : got.id,
+        judged: isToolError(judged) ? judged : judged.memories.map((memory) => memory.id),
+        usedCount: deps.env.db
+          .prepare("SELECT used_count FROM memories WHERE id = ?")
+          .pluck()
+          .get(foreignId),
+      }).toEqual({ got: foreignId, judged: [foreignId], usedCount: 1 });
     });
 
-    it("update answers a project-scoped one as not found and leaves it unchanged", async () => {
+    it("update, relate and delete answer a project-scoped one as not found without its project_dir and leave it unchanged", async () => {
       const { deps, foreignId } = await partitions();
-
-      const updated = await memoryUpdate(deps, { id: foreignId, title: "rewritten elsewhere" });
-
-      expect(updated).toEqual({ error: { message: `memory not found: ${foreignId}` } });
-      expect(
-        deps.env.db.prepare("SELECT title FROM memories WHERE id = ?").pluck().get(foreignId),
-      ).toBe("other project rollout");
-    });
-
-    it("delete answers a project-scoped one as not found and keeps it", async () => {
-      const { deps, foreignId } = await partitions();
-
-      const deleted = await memoryDelete(deps, { id: foreignId });
-
-      expect(deleted).toEqual({ error: { message: `memory not found: ${foreignId}` } });
-      expect(
-        deps.env.db.prepare("SELECT count(*) FROM memories WHERE id = ?").pluck().get(foreignId),
-      ).toBe(1);
-    });
-
-    it("relate answers a project-scoped source or target as not found and relates to a user-scoped target", async () => {
-      const { deps, foreignId, sharedId } = await partitions();
       const ownId = await storedId(
         deps,
         storeArgs({ title: "own rollout window", content: "This project rolls out on Tuesdays." }),
       );
+      const { db } = deps.env;
+      const notFound = { error: { message: `memory not found: ${foreignId}` } };
 
-      const foreignSource = await memoryRelate(deps, {
-        source_id: foreignId,
-        target_id: ownId,
-        relation_type: "contradicts",
-      });
-      const foreignTarget = await memoryRelate(deps, {
+      const updated = await memoryUpdate(deps, { id: foreignId, title: "rewritten elsewhere" });
+      const related = await memoryRelate(deps, {
         source_id: ownId,
         target_id: foreignId,
         relation_type: "contradicts",
       });
-      const sharedTarget = await memoryRelate(deps, {
-        source_id: ownId,
-        target_id: sharedId,
+      const deleted = await memoryDelete(deps, { id: foreignId });
+
+      expect({
+        updated,
+        related,
+        deleted,
+        title: db.prepare("SELECT title FROM memories WHERE id = ?").pluck().get(foreignId),
+        relations: db.prepare("SELECT count(*) FROM relations").pluck().get(),
+      }).toEqual({
+        updated: notFound,
+        related: notFound,
+        deleted: notFound,
+        title: "other project rollout",
+        relations: 0,
+      });
+    });
+
+    it("update, relate and delete reach a memory of another repository through its project_dir", async () => {
+      const deps = openDeps();
+      const inRepository = { project_dir: gitRepository() };
+      const sourceId = await storedId(deps, storeArgs({ ...inRepository, anchors: ["pytest"] }));
+      const targetId = await storedId(
+        deps,
+        storeArgs({
+          ...inRepository,
+          title: "release freeze",
+          content: "Releases freeze on Fridays.",
+          conflict_key: "deploy.freeze",
+          anchors: ["pytest"],
+        }),
+      );
+
+      const updated = await memoryUpdate(deps, {
+        ...inRepository,
+        id: sourceId,
+        title: "rollback on Fridays",
+      });
+      const related = await memoryRelate(deps, {
+        ...inRepository,
+        source_id: sourceId,
+        target_id: targetId,
         relation_type: "refines",
       });
+      const deleted = await memoryDelete(deps, { ...inRepository, id: targetId });
 
-      expect(foreignSource).toEqual({ error: { message: `memory not found: ${foreignId}` } });
-      expect(foreignTarget).toEqual({ error: { message: `memory not found: ${foreignId}` } });
-      expect(sharedTarget).toEqual({ ok: true });
-      expect(deps.env.db.prepare("SELECT source_id, target_id FROM relations").all()).toEqual([
-        { source_id: ownId, target_id: sharedId },
-      ]);
+      expect({ updated: isToolError(updated) ? updated : updated.title, related, deleted }).toEqual(
+        {
+          updated: "rollback on Fridays",
+          related: { ok: true },
+          deleted: { deleted: true },
+        },
+      );
+    });
+
+    it("answers a prefix of a project-scoped one as not found and resolves a prefix of a user-scoped one", async () => {
+      const { deps, foreignId, sharedId } = await partitions();
+      const foreignPrefix = foreignId.slice(0, 20);
+
+      const foreignGet = await memoryGet(deps, { id: foreignPrefix });
+      const sharedGet = await memoryGet(deps, { id: sharedId.slice(0, 20) });
+
+      expect({
+        foreign: foreignGet,
+        shared: isToolError(sharedGet) ? sharedGet : sharedGet.id,
+      }).toEqual({
+        foreign: { error: { message: `memory not found: ${foreignPrefix}` } },
+        shared: sharedId,
+      });
     });
   });
 

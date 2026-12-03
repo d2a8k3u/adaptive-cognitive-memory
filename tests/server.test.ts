@@ -236,6 +236,7 @@ describe("server", () => {
       "content",
       "keywords",
       "kind",
+      "project_dir",
       "questions",
       "resolution",
       "scope",

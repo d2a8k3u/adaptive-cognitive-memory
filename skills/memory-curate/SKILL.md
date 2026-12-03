@@ -18,4 +18,4 @@ Propose every change and wait for the user's confirmation before you delete, sup
 6. **Recall keys.** Fix keywords and anchors with `memory_update`, following [the authoring standard](../memory/references/authoring.md) (`memory/references/authoring.md`); each replaces the stored value whole. A memory without `questions` is found less often: propose 3–6, in English and in the user's language, and add them with `memory_update`.
 7. **Before and after.** Call `memory_status` again and report both sets of counts.
 
-A memory that `memory_list` finds only with `project: "all"` belongs to another project: it is read-only here and can be changed only from a session in its own project.
+A memory that `memory_list` finds only with `project: "all"` belongs to another project: change it from a session in its own project, or pass that repository's absolute path as `project_dir` to `memory_update`, `memory_delete` or `memory_relate`.
