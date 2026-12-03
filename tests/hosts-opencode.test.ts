@@ -72,21 +72,27 @@ describe("opencodeRequest", () => {
       name: "a read of a relative path to the file resolved against the directory",
       input: toolAfter("read", { args: { filePath: "src/a.ts" } }),
       expected: projectRequest("tool.execute.after", [
-        { kind: "tool-recall", target: { kind: "files", paths: ["/repo/src/a.ts"] } },
+        { kind: "tool-recall", target: { kind: "files", tool: "read", paths: ["/repo/src/a.ts"] } },
       ]),
     },
     {
       name: "an edit of an absolute path to that file",
       input: toolAfter("edit", { args: { filePath: "/repo/billing/tax.py", oldString: "a" } }),
       expected: projectRequest("tool.execute.after", [
-        { kind: "tool-recall", target: { kind: "files", paths: ["/repo/billing/tax.py"] } },
+        {
+          kind: "tool-recall",
+          target: { kind: "files", tool: "edit", paths: ["/repo/billing/tax.py"] },
+        },
       ]),
     },
     {
       name: "a write to the file it writes",
       input: toolAfter("write", { args: { filePath: "docs/notes.md", content: "# Notes" } }),
       expected: projectRequest("tool.execute.after", [
-        { kind: "tool-recall", target: { kind: "files", paths: ["/repo/docs/notes.md"] } },
+        {
+          kind: "tool-recall",
+          target: { kind: "files", tool: "write", paths: ["/repo/docs/notes.md"] },
+        },
       ]),
     },
     {

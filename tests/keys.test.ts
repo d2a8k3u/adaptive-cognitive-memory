@@ -29,7 +29,7 @@ function bashAnchors(command: string): readonly string[] {
 }
 
 function fileLookup(...paths: readonly string[]) {
-  return targetLookup({ kind: "files", paths }, "/repo");
+  return targetLookup({ kind: "files", tool: "Edit", paths }, "/repo");
 }
 
 describe("targetLookup for a command", () => {
@@ -197,6 +197,10 @@ describe("targetLookup for files", () => {
       ]),
       tokens: expect.arrayContaining(["src", "components", "guidecard", "spec", "ts"]),
     });
+  });
+
+  it("emits the tool name, so a lesson about the tool itself can anchor on it", () => {
+    expect(fileLookup("/repo/src/app.ts")?.anchors).toContain("Edit");
   });
 
   it("does not turn a longer dotfile into its shorter prefix", () => {

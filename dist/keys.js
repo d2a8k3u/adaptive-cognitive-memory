@@ -382,7 +382,7 @@ function commandHead(toolInput) {
         .at(-1);
     return producer === undefined ? undefined : leadingWords(producer).join(" ");
 }
-function filesLookup(paths, projectDir) {
+function filesLookup(tool, paths, projectDir) {
     const lookups = paths
         .slice(0, MAX_COMMAND_SEGMENTS)
         .flatMap((path) => pathLookup(path, projectDir) ?? []);
@@ -390,7 +390,7 @@ function filesLookup(paths, projectDir) {
         return undefined;
     }
     return {
-        anchors: [...new Set(lookups.flatMap((lookup) => lookup.anchors))],
+        anchors: [...new Set([tool, ...lookups.flatMap((lookup) => lookup.anchors)])],
         tokens: [...new Set(lookups.flatMap((lookup) => lookup.tokens))],
     };
 }
@@ -401,7 +401,7 @@ function targetLookup(target, projectDir) {
             return command === undefined ? undefined : bashLookup(command, projectDir);
         }
         case "files":
-            return filesLookup(target.paths, projectDir);
+            return filesLookup(target.tool, target.paths, projectDir);
         case "none":
             return undefined;
     }

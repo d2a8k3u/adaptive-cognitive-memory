@@ -829,7 +829,10 @@ describe("tools", () => {
       await memoryUpdate(deps, { id, anchors: ["billing/invoice.py"] });
 
       const anchoredAt = (path: string) => {
-        const lookup = targetLookup({ kind: "files", paths: [join(projectDir, path)] }, projectDir);
+        const lookup = targetLookup(
+          { kind: "files", tool: "Edit", paths: [join(projectDir, path)] },
+          projectDir,
+        );
         return lookup === undefined
           ? undefined
           : toolCandidates(deps.env.db, {

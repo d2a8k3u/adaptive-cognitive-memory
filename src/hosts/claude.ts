@@ -21,11 +21,13 @@ function toolTarget(toolName: string | undefined, toolInput: unknown): ToolTarge
   if (toolName === BASH_TOOL) {
     return { kind: "command", toolInput };
   }
-  const filePath =
-    toolName !== undefined && FILE_TOOLS.has(toolName)
-      ? stringField(fieldOf(toolInput, "file_path"))
-      : undefined;
-  return filePath === undefined ? { kind: "none" } : { kind: "files", paths: [filePath] };
+  if (toolName === undefined || !FILE_TOOLS.has(toolName)) {
+    return { kind: "none" };
+  }
+  const filePath = stringField(fieldOf(toolInput, "file_path"));
+  return filePath === undefined
+    ? { kind: "none" }
+    : { kind: "files", tool: toolName, paths: [filePath] };
 }
 
 function launchedInBackground(toolInput: unknown): boolean {

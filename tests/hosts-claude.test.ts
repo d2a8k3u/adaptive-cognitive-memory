@@ -58,7 +58,7 @@ describe("claudeRequest", () => {
         tool_input: { file_path: "/repo/a.ts", old_string: "a" },
       },
       expected: projectRequest("PreToolUse", [
-        { kind: "tool-recall", target: { kind: "files", paths: ["/repo/a.ts"] } },
+        { kind: "tool-recall", target: { kind: "files", tool: "Edit", paths: ["/repo/a.ts"] } },
       ]),
     },
     {
