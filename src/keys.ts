@@ -65,9 +65,54 @@ const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LISTING_COMMANDS: ReadonlySet<string> = new Set(["ls", "tree", "du"]);
 const GO_PACKAGE_WILDCARD = /\/\.\.\.$/;
 const TRAILING_SEPARATORS = /\/+$/;
+const MAX_NESTING_DEPTH = 3;
+const SHELLS: ReadonlySet<string> = new Set(["bash", "sh", "zsh"]);
+const SHELL_OPTION_MARK = /^[-+]/;
+const SHELL_SCRIPT_FLAG = /^-[a-z]*c[a-z]*$/;
+const SHELL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set(["-o", "+o", "-O", "+O"]);
+const EXEC_SUBCOMMAND = "exec";
+const COMPOSE_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
+  "-f",
+  "--file",
+  "-p",
+  "--project-name",
+  "--project-directory",
+  "--env-file",
+  "--profile",
+  "--ansi",
+  "--progress",
+  "--parallel",
+]);
+const CONTAINER_EXEC_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
+  "-e",
+  "--env",
+  "--env-file",
+  "-w",
+  "--workdir",
+  "-u",
+  "--user",
+  "--detach-keys",
+  "--index",
+]);
 
 type ShellCommand = readonly string[];
 type ShellPipeline = readonly ShellCommand[];
+
+interface ContainerTool {
+  readonly words: ShellCommand;
+  readonly optionsWithValue: ReadonlySet<string>;
+}
+
+const CONTAINER_TOOLS: readonly ContainerTool[] = [
+  { words: ["docker", "compose"], optionsWithValue: COMPOSE_OPTIONS_WITH_VALUE },
+  { words: ["docker-compose"], optionsWithValue: COMPOSE_OPTIONS_WITH_VALUE },
+  { words: ["docker"], optionsWithValue: new Set() },
+];
+
+interface ContainerExec {
+  readonly head: ShellCommand;
+  readonly command: ShellCommand;
+}
 
 interface ShellOperator {
   readonly ends: "pipeline" | "command";
@@ -250,8 +295,87 @@ function pathArgumentAnchors(segment: readonly string[], projectDir: string): st
   });
 }
 
+function shellScript(words: ShellCommand): string | undefined {
+  if (!SHELLS.has(words[0] ?? "")) {
+    return undefined;
+  }
+  let index = 1;
+  let option = words[index];
+  while (option !== undefined && SHELL_OPTION_MARK.test(option)) {
+    if (SHELL_SCRIPT_FLAG.test(option)) {
+      return words[index + 1];
+    }
+    index += SHELL_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
+    option = words[index];
+  }
+  return undefined;
+}
+
+function indexAfterOptions(
+  words: ShellCommand,
+  start: number,
+  optionsWithValue: ReadonlySet<string>,
+): number {
+  let index = start;
+  let option = words[index];
+  while (option?.startsWith(FLAG_MARK) === true) {
+    index += optionsWithValue.has(option) ? 2 : 1;
+    option = words[index];
+  }
+  return index;
+}
+
+function containerExec(words: ShellCommand): ContainerExec | undefined {
+  const tool = CONTAINER_TOOLS.find((candidate) =>
+    candidate.words.every((word, index) => words[index] === word),
+  );
+  if (tool === undefined) {
+    return undefined;
+  }
+  const subcommandIndex = indexAfterOptions(words, tool.words.length, tool.optionsWithValue);
+  if (words[subcommandIndex] !== EXEC_SUBCOMMAND) {
+    return undefined;
+  }
+  const containerIndex = indexAfterOptions(
+    words,
+    subcommandIndex + 1,
+    CONTAINER_EXEC_OPTIONS_WITH_VALUE,
+  );
+  const container = words[containerIndex];
+  return container === undefined
+    ? undefined
+    : {
+        head: [...tool.words, EXEC_SUBCOMMAND, container],
+        command: words.slice(containerIndex + 1),
+      };
+}
+
+function nestedCommands(segment: ShellCommand, depth: number): ShellCommand[] {
+  if (depth >= MAX_NESTING_DEPTH) {
+    return [];
+  }
+  const words = withoutWrappers(segment);
+  const script = shellScript(words);
+  if (script !== undefined) {
+    return expandedCommands(script, depth + 1);
+  }
+  const exec = containerExec(words);
+  if (exec === undefined) {
+    return [];
+  }
+  return [exec.head, exec.command, ...nestedCommands(exec.command, depth + 1)];
+}
+
+function expandedCommands(command: string, depth: number): ShellCommand[] {
+  return shellPipelines(command)
+    .flat()
+    .flatMap((segment) => [segment, ...nestedCommands(segment, depth)]);
+}
+
 function bashLookup(command: string, projectDir: string): ToolLookup | undefined {
-  const commands = shellPipelines(command).flat().slice(0, MAX_COMMAND_SEGMENTS);
+  const commands = expandedCommands(command, 0)
+    .filter((segment) => segment.length > 0)
+    .slice(0, MAX_COMMAND_SEGMENTS);
   const heads = commands.flatMap(commandHeads);
   const anchors = [
     ...new Set([

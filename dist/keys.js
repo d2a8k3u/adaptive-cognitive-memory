@@ -61,6 +61,40 @@ const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LISTING_COMMANDS = new Set(["ls", "tree", "du"]);
 const GO_PACKAGE_WILDCARD = /\/\.\.\.$/;
 const TRAILING_SEPARATORS = /\/+$/;
+const MAX_NESTING_DEPTH = 3;
+const SHELLS = new Set(["bash", "sh", "zsh"]);
+const SHELL_OPTION_MARK = /^[-+]/;
+const SHELL_SCRIPT_FLAG = /^-[a-z]*c[a-z]*$/;
+const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "+o", "-O", "+O"]);
+const EXEC_SUBCOMMAND = "exec";
+const COMPOSE_OPTIONS_WITH_VALUE = new Set([
+    "-f",
+    "--file",
+    "-p",
+    "--project-name",
+    "--project-directory",
+    "--env-file",
+    "--profile",
+    "--ansi",
+    "--progress",
+    "--parallel",
+]);
+const CONTAINER_EXEC_OPTIONS_WITH_VALUE = new Set([
+    "-e",
+    "--env",
+    "--env-file",
+    "-w",
+    "--workdir",
+    "-u",
+    "--user",
+    "--detach-keys",
+    "--index",
+]);
+const CONTAINER_TOOLS = [
+    { words: ["docker", "compose"], optionsWithValue: COMPOSE_OPTIONS_WITH_VALUE },
+    { words: ["docker-compose"], optionsWithValue: COMPOSE_OPTIONS_WITH_VALUE },
+    { words: ["docker"], optionsWithValue: new Set() },
+];
 function topicSegments(conflictKey) {
     const segments = conflictKey.split(CONFLICT_KEY_NAMESPACE_SEPARATOR);
     const topic = segments.length > 1 ? segments.slice(1) : segments;
@@ -215,8 +249,72 @@ function pathArgumentAnchors(segment, projectDir) {
         return path === undefined ? [] : [path, `${path}${DIRECTORY_SEPARATOR}`];
     });
 }
+function shellScript(words) {
+    if (!SHELLS.has(words[0] ?? "")) {
+        return undefined;
+    }
+    let index = 1;
+    let option = words[index];
+    while (option !== undefined && SHELL_OPTION_MARK.test(option)) {
+        if (SHELL_SCRIPT_FLAG.test(option)) {
+            return words[index + 1];
+        }
+        index += SHELL_OPTIONS_WITH_VALUE.has(option) ? 2 : 1;
+        option = words[index];
+    }
+    return undefined;
+}
+function indexAfterOptions(words, start, optionsWithValue) {
+    let index = start;
+    let option = words[index];
+    while (option?.startsWith(FLAG_MARK) === true) {
+        index += optionsWithValue.has(option) ? 2 : 1;
+        option = words[index];
+    }
+    return index;
+}
+function containerExec(words) {
+    const tool = CONTAINER_TOOLS.find((candidate) => candidate.words.every((word, index) => words[index] === word));
+    if (tool === undefined) {
+        return undefined;
+    }
+    const subcommandIndex = indexAfterOptions(words, tool.words.length, tool.optionsWithValue);
+    if (words[subcommandIndex] !== EXEC_SUBCOMMAND) {
+        return undefined;
+    }
+    const containerIndex = indexAfterOptions(words, subcommandIndex + 1, CONTAINER_EXEC_OPTIONS_WITH_VALUE);
+    const container = words[containerIndex];
+    return container === undefined
+        ? undefined
+        : {
+            head: [...tool.words, EXEC_SUBCOMMAND, container],
+            command: words.slice(containerIndex + 1),
+        };
+}
+function nestedCommands(segment, depth) {
+    if (depth >= MAX_NESTING_DEPTH) {
+        return [];
+    }
+    const words = withoutWrappers(segment);
+    const script = shellScript(words);
+    if (script !== undefined) {
+        return expandedCommands(script, depth + 1);
+    }
+    const exec = containerExec(words);
+    if (exec === undefined) {
+        return [];
+    }
+    return [exec.head, exec.command, ...nestedCommands(exec.command, depth + 1)];
+}
+function expandedCommands(command, depth) {
+    return shellPipelines(command)
+        .flat()
+        .flatMap((segment) => [segment, ...nestedCommands(segment, depth)]);
+}
 function bashLookup(command, projectDir) {
-    const commands = shellPipelines(command).flat().slice(0, MAX_COMMAND_SEGMENTS);
+    const commands = expandedCommands(command, 0)
+        .filter((segment) => segment.length > 0)
+        .slice(0, MAX_COMMAND_SEGMENTS);
     const heads = commands.flatMap(commandHeads);
     const anchors = [
         ...new Set([

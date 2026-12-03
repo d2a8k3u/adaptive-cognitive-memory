@@ -107,6 +107,48 @@ describe("targetLookup for a command", () => {
     ).toEqual([]);
   });
 
+  it("emits the heads of a command run inside a container shell", () => {
+    expect(
+      bashAnchors(
+        'docker exec -it -e DJANGO_SETTINGS=test -w /app django bash -c "cd /app && pytest -p no:logging"',
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        "docker exec django",
+        "bash -c",
+        "pytest",
+        "pytest -p",
+        "pytest -p no:logging",
+      ]),
+    );
+  });
+
+  it.each([
+    { command: "docker compose exec -T web npm test", heads: ["docker compose exec", "npm test"] },
+    { command: "sh -c 'make lint'", heads: ["make lint"] },
+    {
+      command: "docker compose -f docker-compose.test.yml exec web pytest",
+      heads: ["docker compose exec", "pytest"],
+    },
+    {
+      command: "docker-compose --project-name api exec -T web pytest",
+      heads: ["docker-compose exec web", "pytest"],
+    },
+    { command: "docker compose exec --index 2 web pytest", heads: ["pytest"] },
+    {
+      command: "docker exec --detach-keys ctrl-x django pytest",
+      heads: ["docker exec django", "pytest"],
+    },
+    { command: "bash -o pipefail -c 'pytest -x'", heads: ["pytest"] },
+  ])("emits the inner heads of $command", ({ command, heads }) => {
+    expect(bashAnchors(command)).toEqual(expect.arrayContaining(heads));
+  });
+
+  it("stops parsing nested commands after a bounded depth", () => {
+    const nested = `${"docker exec box ".repeat(6)}deepest`;
+    expect(bashAnchors(nested)).not.toContain("deepest");
+  });
+
   it("offers the head words as tokens for the keyword signal", () => {
     expect(
       targetLookup(
