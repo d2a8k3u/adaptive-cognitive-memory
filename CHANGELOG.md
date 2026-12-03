@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 (2026-12-03)
+
+- `memory_list` takes `anchored`: `false` lists only memories without anchors, so the procedures and constraints that never come back before a tool call can be found.
+- `memory_status` reports `unanchored`: the active procedures and constraints without anchors, for user scope and the project.
+- The `memory-anchor` skill proposes anchors for those procedures and constraints in batches of at most 10 and updates each batch only after you approve it. On OpenCode, symlink `skills/memory-anchor` as [Install](docs/install.md#opencode) shows.
+
 ## 1.1.0 (2026-12-03)
 
 - Recall on a prompt, before a tool call and after a failed command follows the repository being worked in: a session opened in a folder above several repositories recalls each repository's memories when it edits a file there or works from inside it.
