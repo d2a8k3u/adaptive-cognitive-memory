@@ -15,6 +15,7 @@ const EMPTY_FACTS: StatusFacts = {
   projectId: "proj-a1b2c3",
   recallEnabled: true,
   memoryCounts: [],
+  unanchoredCounts: [],
   transitionCounts: [],
   recallEvents: [],
   receiptInjections: { memories: 0, neverUsed: 0 },
@@ -24,7 +25,7 @@ const EMPTY_FACTS: StatusFacts = {
 };
 
 describe("statusReport", () => {
-  it("fills every state and kind per scope, derives the realized rates and ages open signals", () => {
+  it("fills every state and kind per scope and both kinds without anchors per scope, derives the realized rates and ages open signals", () => {
     const facts: StatusFacts = {
       ...EMPTY_FACTS,
       recallEnabled: false,
@@ -32,6 +33,10 @@ describe("statusReport", () => {
         { scope: "user", state: "active", kind: "preference", count: 2 },
         { scope: "project", state: "hypothesis", kind: "fact", count: 1 },
         { scope: "project", state: "active", kind: "fact", count: 4 },
+      ],
+      unanchoredCounts: [
+        { scope: "user", kind: "procedure", count: 3 },
+        { scope: "project", kind: "constraint", count: 2 },
       ],
       transitionCounts: [
         { reason: "superseded", count: 3 },
@@ -75,6 +80,10 @@ describe("statusReport", () => {
           revoked: NO_KINDS,
         },
       },
+      unanchored: {
+        user: { procedure: 3, constraint: 0 },
+        project: { procedure: 0, constraint: 2 },
+      },
       transitions: { superseded: 3, feedback_wrong: 1 },
       recall_events: {
         window: 500,
@@ -115,6 +124,48 @@ describe("statusReport", () => {
 });
 
 describe("statusFacts", () => {
+  it("counts only active procedures and constraints visible to the project that have no anchors", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "acm-status-"));
+    const opened = openDatabase(loadConfig({ CLAUDE_PLUGIN_DATA: dataDir, ACM_DATA_DIR: dataDir }));
+    try {
+      const insert = opened.db.prepare(
+        `INSERT INTO memories (id, type, kind, scope, project_id, title, abstract, content, state,
+           anchors, importance, created_at, updated_at)
+         VALUES (?, 'procedural', ?, ?, ?, 't', 'a', 'c', ?, ?, 0.5, ?, ?)`,
+      );
+      const seeds = [
+        ["procedure", "project", "proj-status", "active", ""],
+        ["procedure", "project", "proj-status", "active", "[]"],
+        ["constraint", "project", "proj-status", "active", ""],
+        ["procedure", "user", "proj-other", "active", ""],
+        ["procedure", "project", "proj-status", "active", '["pytest"]'],
+        ["procedure", "project", "proj-status", "hypothesis", ""],
+        ["fact", "project", "proj-status", "active", ""],
+        ["constraint", "project", "proj-other", "active", ""],
+      ];
+      seeds.forEach(([kind, scope, project, state, anchors], index) => {
+        insert.run(
+          `01K7STATUS${String(index).padStart(16, "0")}`,
+          kind,
+          scope,
+          project,
+          state,
+          anchors,
+          NOW,
+          NOW,
+        );
+      });
+
+      expect(statusFacts(opened.db, "proj-status").unanchoredCounts).toEqual([
+        { scope: "project", kind: "constraint", count: 1 },
+        { scope: "project", kind: "procedure", count: 2 },
+        { scope: "user", kind: "procedure", count: 1 },
+      ]);
+    } finally {
+      opened.db.close();
+    }
+  });
+
   it("counts the newest recall events per event name, leaving older ones out of the window", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "acm-status-"));
     const opened = openDatabase(loadConfig({ CLAUDE_PLUGIN_DATA: dataDir, ACM_DATA_DIR: dataDir }));

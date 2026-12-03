@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.STATUS_LIST_LIMIT = exports.VERDICT_COVERAGE_WINDOW = exports.RECALL_RATE_WINDOW = void 0;
 exports.statusReport = statusReport;
+const authoring_1 = require("./authoring");
 const events_1 = require("./db/events");
 const policy_1 = require("./policy");
 exports.RECALL_RATE_WINDOW = 500;
@@ -19,6 +20,12 @@ function countOf(counts, scope, state, kind) {
 function stateCounts(counts, scope) {
     const kindCounts = (state) => Object.fromEntries(policy_1.MEMORY_KINDS.map((kind) => [kind, countOf(counts, scope, state, kind)]));
     return Object.fromEntries(policy_1.MEMORY_STATES.map((state) => [state, kindCounts(state)]));
+}
+function unanchoredCounts(counts, scope) {
+    return Object.fromEntries(authoring_1.TOOL_STEP_KINDS.map((kind) => [
+        kind,
+        counts.find((row) => row.scope === scope && row.kind === kind)?.count ?? 0,
+    ]));
 }
 function ageSeconds(openedAt, now) {
     return Math.floor((Date.parse(now) - Date.parse(openedAt)) / MS_PER_SECOND);
@@ -38,6 +45,7 @@ function statusReport(facts, now) {
     return {
         project: { id: facts.projectId, recall: facts.recallEnabled ? "on" : "off" },
         memories: Object.fromEntries(policy_1.MEMORY_SCOPES.map((scope) => [scope, stateCounts(facts.memoryCounts, scope)])),
+        unanchored: Object.fromEntries(policy_1.MEMORY_SCOPES.map((scope) => [scope, unanchoredCounts(facts.unanchoredCounts, scope)])),
         transitions: Object.fromEntries(facts.transitionCounts.map((row) => [row.reason, row.count])),
         recall_events: {
             window: exports.RECALL_RATE_WINDOW,
