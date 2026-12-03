@@ -247,10 +247,17 @@ function parseStoreArgs(args) {
         resolution,
     };
 }
-function storeToolResult(outcome) {
+const ROW_WRITING_ACTIONS = new Set(["created", "superseded"]);
+function withUnanchoredWarning(result, memory) {
+    const warning = (0, authoring_1.unanchoredWarning)(memory.kind, memory.anchors);
+    return warning === undefined ? result : { ...result, warning };
+}
+function storeToolResult(outcome, input) {
     switch (outcome.outcome) {
         case "written":
-            return outcome.result;
+            return ROW_WRITING_ACTIONS.has(outcome.result.action)
+                ? withUnanchoredWarning(outcome.result, input)
+                : outcome.result;
         case "needs_resolution":
             return {
                 status: "needs_resolution",
@@ -270,7 +277,7 @@ async function memoryStore(deps, args) {
     if (restated !== undefined) {
         return fieldError("content", `content restates a line of ${restated.source}, which every session already loads; store only what a future session could not re-derive from the code, git history or CLAUDE.md`);
     }
-    return rejectionsAsToolErrors(async () => storeToolResult(await (0, memories_1.store)(deps.env, input, deps.projectId)));
+    return rejectionsAsToolErrors(async () => storeToolResult(await (0, memories_1.store)(deps.env, input, deps.projectId), input));
 }
 async function memorySearch(deps, args) {
     const query = requiredText(args, "query", cfg_1.CONTENT_MAX_CHARS);
@@ -415,7 +422,10 @@ async function memoryUpdate(deps, args) {
             },
         };
     }
-    return rejectionsAsToolErrors(() => (0, memories_1.updateMemory)(deps.env, visibleId(deps, id), edits));
+    return rejectionsAsToolErrors(async () => {
+        const updated = await (0, memories_1.updateMemory)(deps.env, visibleId(deps, id), edits);
+        return withUnanchoredWarning(updated, updated);
+    });
 }
 async function memoryDelete(deps, args) {
     const id = requiredString(args, "id", ids_1.ID_MAX_CHARS);

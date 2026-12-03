@@ -4,6 +4,7 @@ exports.QUESTION_MAX_CHARS = exports.QUESTIONS_MAX_ITEMS = exports.ANCHOR_MAX_CH
 exports.conflictKeyProblem = conflictKeyProblem;
 exports.valueTextProblem = valueTextProblem;
 exports.keywordsProblem = keywordsProblem;
+exports.unanchoredWarning = unanchoredWarning;
 exports.redactedAnchorProblem = redactedAnchorProblem;
 exports.questionsProblem = questionsProblem;
 exports.anchorsProblem = anchorsProblem;
@@ -43,6 +44,8 @@ const GLOB_MARK = /[*?]/;
 const CONFLICT_KEY_MESSAGE = `conflict_key must be namespace.topic naming the slot — lowercase, dotted, at most ${exports.CONFLICT_KEY_MAX_CHARS} characters, with namespace one of ${exports.CONFLICT_KEY_NAMESPACES.join(", ")} — such as project.primary_database or team.reviewers`;
 const ANCHORS_SHAPE_MESSAGE = `anchors must be a list of at most ${exports.ANCHORS_MAX_ITEMS} non-empty strings of at most ${exports.ANCHOR_MAX_CHARS} characters`;
 const QUESTIONS_SHAPE_MESSAGE = `questions must be a list of at most ${exports.QUESTIONS_MAX_ITEMS} non-empty strings of at most ${exports.QUESTION_MAX_CHARS} characters`;
+const TOOL_STEP_KINDS = ["procedure", "constraint"];
+const UNANCHORED_WARNING = "this memory has no anchors, so it never comes back before a tool call; add the command head, path or tool name the lesson applies to with memory_update";
 const REDACTED_ANCHOR_FAULT = "contains a secret; anchors match raw tool input, so a redacted anchor never fires";
 function isSingleToken(anchor) {
     return !WHITESPACE.test(anchor);
@@ -114,6 +117,9 @@ function anchorFault(anchors, index, anchor) {
     }
     const firstIndex = anchors.indexOf(anchor);
     return firstIndex < index ? `repeats anchors[${firstIndex}]; list each anchor once` : undefined;
+}
+function unanchoredWarning(kind, anchors) {
+    return anchors.length === 0 && TOOL_STEP_KINDS.includes(kind) ? UNANCHORED_WARNING : undefined;
 }
 function redactedAnchorProblem(written, stored) {
     const index = written.findIndex((anchor, position) => anchor !== stored[position]);

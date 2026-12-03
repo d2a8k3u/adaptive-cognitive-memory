@@ -1,5 +1,6 @@
 import { isTicketShaped } from "./branch";
 import { MAX_HEAD_WORDS } from "./keys";
+import type { MemoryKind } from "./policy";
 
 export const CONFLICT_KEY_MAX_CHARS = 120;
 export const CONFLICT_KEY_PATTERN = /^[a-z0-9_]+(\.[a-z0-9_-]+)+$/;
@@ -49,6 +50,9 @@ const GLOB_MARK = /[*?]/;
 const CONFLICT_KEY_MESSAGE = `conflict_key must be namespace.topic naming the slot — lowercase, dotted, at most ${CONFLICT_KEY_MAX_CHARS} characters, with namespace one of ${CONFLICT_KEY_NAMESPACES.join(", ")} — such as project.primary_database or team.reviewers`;
 const ANCHORS_SHAPE_MESSAGE = `anchors must be a list of at most ${ANCHORS_MAX_ITEMS} non-empty strings of at most ${ANCHOR_MAX_CHARS} characters`;
 const QUESTIONS_SHAPE_MESSAGE = `questions must be a list of at most ${QUESTIONS_MAX_ITEMS} non-empty strings of at most ${QUESTION_MAX_CHARS} characters`;
+const TOOL_STEP_KINDS: readonly MemoryKind[] = ["procedure", "constraint"];
+const UNANCHORED_WARNING =
+  "this memory has no anchors, so it never comes back before a tool call; add the command head, path or tool name the lesson applies to with memory_update";
 const REDACTED_ANCHOR_FAULT =
   "contains a secret; anchors match raw tool input, so a redacted anchor never fires";
 
@@ -149,6 +153,13 @@ function anchorFault(
   }
   const firstIndex = anchors.indexOf(anchor);
   return firstIndex < index ? `repeats anchors[${firstIndex}]; list each anchor once` : undefined;
+}
+
+export function unanchoredWarning(
+  kind: MemoryKind,
+  anchors: readonly string[],
+): string | undefined {
+  return anchors.length === 0 && TOOL_STEP_KINDS.includes(kind) ? UNANCHORED_WARNING : undefined;
 }
 
 export function redactedAnchorProblem(

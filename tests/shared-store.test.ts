@@ -143,6 +143,7 @@ async function storeVia(client: Client, memory: HostMemory): Promise<string> {
           conflict_key: memory.conflictKey,
           cardinality: "single",
           value_text: memory.title,
+          anchors: ["memory.sqlite"],
           scope: "project",
           resolution: { action: "ADD" },
         },
