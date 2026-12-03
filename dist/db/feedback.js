@@ -5,7 +5,6 @@ const lifecycle_1 = require("../lifecycle");
 const policy_1 = require("../policy");
 const lifecycle_2 = require("./lifecycle");
 const memories_1 = require("./memories");
-const visibility_1 = require("./visibility");
 const COUNTED_VERDICT_SQL = {
     used: "UPDATE memories SET used_count = used_count + 1 WHERE id = ?",
     wrong: "UPDATE memories SET wrong_count = wrong_count + 1 WHERE id = ?",
@@ -29,13 +28,12 @@ function reactivationRejection(db, judged) {
     });
     return reasons.length === 0 ? undefined : `no feedback recorded: ${reasons.join("; ")}`;
 }
-function feedbackMemories(db, projectId, ids) {
+function feedbackMemories(db, ids) {
     const placeholders = ids.map(() => "?").join(", ");
-    const visible = db
-        .prepare(`SELECT m.id, m.state FROM memories m
-       WHERE m.id IN (${placeholders}) AND ${visibility_1.VISIBLE_TO_PROJECT}`)
-        .all(...ids, projectId);
-    const stateById = new Map(visible.map((row) => [row.id, row.state]));
+    const known = db
+        .prepare(`SELECT id, state FROM memories WHERE id IN (${placeholders})`)
+        .all(...ids);
+    const stateById = new Map(known.map((row) => [row.id, row.state]));
     return ids.flatMap((id) => {
         const state = stateById.get(id);
         return state === undefined ? [] : [{ id, state }];
@@ -50,11 +48,11 @@ function judgedMemories(verdicts, targets) {
 }
 function recordFeedback(store, request) {
     const { db } = store;
-    const { projectId, verdicts, at } = request;
+    const { verdicts, at } = request;
     const requested = lifecycle_1.FEEDBACK_VERDICTS.flatMap((verdict) => verdicts[verdict]);
     return db
         .transaction(() => {
-        const targets = feedbackMemories(db, projectId, requested);
+        const targets = feedbackMemories(db, requested);
         const judged = judgedMemories(verdicts, targets);
         const rejection = (0, lifecycle_1.feedbackRejection)(requested, targets) ?? reactivationRejection(db, judged);
         if (rejection !== undefined) {
@@ -68,7 +66,7 @@ function recordFeedback(store, request) {
             }
         }
         (0, lifecycle_2.refreshImportance)(db, requested);
-        return { outcome: "recorded", memories: feedbackMemories(db, projectId, requested) };
+        return { outcome: "recorded", memories: feedbackMemories(db, requested) };
     })
         .immediate();
 }

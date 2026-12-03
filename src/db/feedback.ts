@@ -10,7 +10,6 @@ import type { Db } from "./database";
 import { applyTransition, refreshImportance } from "./lifecycle";
 import { singleKeyHolders, slotRow } from "./memories";
 import type { StateStore } from "./transitions";
-import { VISIBLE_TO_PROJECT } from "./visibility";
 
 export interface FeedbackMemory {
   readonly id: string;
@@ -18,7 +17,6 @@ export interface FeedbackMemory {
 }
 
 export interface FeedbackRequest {
-  readonly projectId: string;
   readonly verdicts: FeedbackVerdicts;
   readonly at: string;
 }
@@ -57,15 +55,12 @@ function reactivationRejection(db: Db, judged: readonly JudgedMemory[]): string 
   return reasons.length === 0 ? undefined : `no feedback recorded: ${reasons.join("; ")}`;
 }
 
-function feedbackMemories(db: Db, projectId: string, ids: readonly string[]): FeedbackMemory[] {
+function feedbackMemories(db: Db, ids: readonly string[]): FeedbackMemory[] {
   const placeholders = ids.map(() => "?").join(", ");
-  const visible = db
-    .prepare(
-      `SELECT m.id, m.state FROM memories m
-       WHERE m.id IN (${placeholders}) AND ${VISIBLE_TO_PROJECT}`,
-    )
-    .all(...ids, projectId) as FeedbackMemory[];
-  const stateById = new Map(visible.map((row) => [row.id, row.state]));
+  const known = db
+    .prepare(`SELECT id, state FROM memories WHERE id IN (${placeholders})`)
+    .all(...ids) as FeedbackMemory[];
+  const stateById = new Map(known.map((row) => [row.id, row.state]));
   return ids.flatMap((id) => {
     const state = stateById.get(id);
     return state === undefined ? [] : [{ id, state }];
@@ -87,11 +82,11 @@ function judgedMemories(
 
 export function recordFeedback(store: StateStore, request: FeedbackRequest): FeedbackOutcome {
   const { db } = store;
-  const { projectId, verdicts, at } = request;
+  const { verdicts, at } = request;
   const requested = FEEDBACK_VERDICTS.flatMap((verdict) => verdicts[verdict]);
   return db
     .transaction((): FeedbackOutcome => {
-      const targets = feedbackMemories(db, projectId, requested);
+      const targets = feedbackMemories(db, requested);
       const judged = judgedMemories(verdicts, targets);
       const rejection = feedbackRejection(requested, targets) ?? reactivationRejection(db, judged);
       if (rejection !== undefined) {
@@ -105,7 +100,7 @@ export function recordFeedback(store: StateStore, request: FeedbackRequest): Fee
         }
       }
       refreshImportance(db, requested);
-      return { outcome: "recorded", memories: feedbackMemories(db, projectId, requested) };
+      return { outcome: "recorded", memories: feedbackMemories(db, requested) };
     })
     .immediate();
 }

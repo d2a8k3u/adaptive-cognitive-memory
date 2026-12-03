@@ -80,7 +80,6 @@ function feedback(
   when: string,
 ): FeedbackOutcome {
   return recordFeedback(opened, {
-    projectId: PROJECT,
     verdicts: { used: [], wrong: [], not_applicable: [], [verdict]: ids },
     at: when,
   });

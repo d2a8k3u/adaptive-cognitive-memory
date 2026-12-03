@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import {
   ANCHOR_MAX_CHARS,
   ANCHORS_MAX_ITEMS,
@@ -35,6 +36,7 @@ import {
   type MemoryRecord,
   MemoryRejection,
   type Resolution,
+  resolveIdOrVisiblePrefix,
   resolveVisibleMemoryId,
   type StoreInput,
   type StoreOutcome,
@@ -47,7 +49,7 @@ import { relate } from "./db/relations";
 import { statusFacts } from "./db/status";
 import { type DoctorReport, runDoctor } from "./doctor";
 import { harnessMarker } from "./harness";
-import { ID_MAX_CHARS, isMemoryId } from "./ids";
+import { ID_MAX_CHARS, isMemoryId, type Repository, repositoryOf } from "./ids";
 import { type InstructionSources, readInstructionLines, restatedInstruction } from "./instructions";
 import { FEEDBACK_IDS_MAX_ITEMS, FEEDBACK_VERDICTS, parseFeedbackVerdicts } from "./lifecycle";
 import {
@@ -89,6 +91,9 @@ export interface NeedsResolutionValue {
 
 const SEARCH_LIMIT_MAX = 100;
 const ALL_PROJECTS = "all";
+const PROJECT_DIR_MAX_CHARS = 4096;
+const PROJECT_DIR_MESSAGE =
+  "project_dir must be the absolute path of a directory inside the git repository the memory is about";
 const IMMUTABLE_FIELDS = ["scope", "kind"] as const;
 
 export function isToolError(value: unknown): value is ToolErrorValue {
@@ -110,8 +115,12 @@ async function rejectionsAsToolErrors<T>(work: () => T | Promise<T>): Promise<T 
   }
 }
 
-function visibleId(deps: ToolDeps, idOrPrefix: string): string {
-  return resolveVisibleMemoryId(deps.env.db, deps.projectId, idOrPrefix);
+function readableId(deps: ToolDeps, idOrPrefix: string): string {
+  return resolveIdOrVisiblePrefix(deps.env.db, deps.projectId, idOrPrefix);
+}
+
+function editableId(deps: ToolDeps, projectId: string, idOrPrefix: string): string {
+  return resolveVisibleMemoryId(deps.env.db, projectId, idOrPrefix);
 }
 
 function requiredString(
@@ -420,6 +429,23 @@ function storeToolResult(
   }
 }
 
+function targetRepository(args: Record<string, unknown>): Repository | undefined | ToolErrorValue {
+  const value = args.project_dir;
+  if (value === undefined) {
+    return undefined;
+  }
+  const repository =
+    typeof value === "string" && value.length <= PROJECT_DIR_MAX_CHARS && isAbsolute(value)
+      ? repositoryOf(value)
+      : undefined;
+  return repository ?? fieldError("project_dir", PROJECT_DIR_MESSAGE);
+}
+
+function targetProjectId(deps: ToolDeps, args: Record<string, unknown>): string | ToolErrorValue {
+  const repository = targetRepository(args);
+  return isToolError(repository) ? repository : (repository?.projectId ?? deps.projectId);
+}
+
 export async function memoryStore(
   deps: ToolDeps,
   args: Record<string, unknown>,
@@ -428,10 +454,16 @@ export async function memoryStore(
   if (isToolError(input)) {
     return input;
   }
-  const restated = restatedInstruction(
-    input.content,
-    readInstructionLines(deps.instructionSources),
-  );
+  const repository = targetRepository(args);
+  if (isToolError(repository)) {
+    return repository;
+  }
+  const projectId = repository?.projectId ?? deps.projectId;
+  const instructionSources =
+    repository === undefined
+      ? deps.instructionSources
+      : { ...deps.instructionSources, projectDir: repository.root };
+  const restated = restatedInstruction(input.content, readInstructionLines(instructionSources));
   if (restated !== undefined) {
     return fieldError(
       "content",
@@ -439,7 +471,7 @@ export async function memoryStore(
     );
   }
   return rejectionsAsToolErrors(async () =>
-    storeToolResult(await store(deps.env, input, deps.projectId), input),
+    storeToolResult(await store(deps.env, input, projectId), input),
   );
 }
 
@@ -463,9 +495,13 @@ export async function memorySearch(
   if (isToolError(scope)) {
     return scope;
   }
+  const projectId = targetProjectId(deps, args);
+  if (isToolError(projectId)) {
+    return projectId;
+  }
   return rejectionsAsToolErrors(async () => {
     const recalled = await recall(deps.env, {
-      projectId: deps.projectId,
+      projectId,
       modelCacheDir: deps.env.modelCacheDir,
       embedDeadlineMs: deps.embedDeadlineMs,
       query,
@@ -559,7 +595,11 @@ export async function memoryList(
   deps: ToolDeps,
   args: Record<string, unknown>,
 ): Promise<ListPage | ToolErrorValue> {
-  const request = parseListArgs(args, deps.projectId);
+  const projectId = targetProjectId(deps, args);
+  if (isToolError(projectId)) {
+    return projectId;
+  }
+  const request = parseListArgs(args, projectId);
   if (isToolError(request)) {
     return request;
   }
@@ -574,7 +614,7 @@ export async function memoryGet(
   if (isToolError(id)) {
     return id;
   }
-  return rejectionsAsToolErrors(() => get(deps.env, visibleId(deps, id)));
+  return rejectionsAsToolErrors(() => get(deps.env, readableId(deps, id)));
 }
 
 export async function memoryUpdate(
@@ -625,8 +665,12 @@ export async function memoryUpdate(
       },
     };
   }
+  const projectId = targetProjectId(deps, args);
+  if (isToolError(projectId)) {
+    return projectId;
+  }
   return rejectionsAsToolErrors(async () => {
-    const updated = await updateMemory(deps.env, visibleId(deps, id), edits);
+    const updated = await updateMemory(deps.env, editableId(deps, projectId, id), edits);
     return withUnanchoredWarning(updated, updated);
   });
 }
@@ -639,7 +683,11 @@ export async function memoryDelete(
   if (isToolError(id)) {
     return id;
   }
-  return rejectionsAsToolErrors(() => deleteMemory(deps.env, visibleId(deps, id)));
+  const projectId = targetProjectId(deps, args);
+  if (isToolError(projectId)) {
+    return projectId;
+  }
+  return rejectionsAsToolErrors(() => deleteMemory(deps.env, editableId(deps, projectId, id)));
 }
 
 export async function memoryRelate(
@@ -658,8 +706,17 @@ export async function memoryRelate(
   if (isToolError(relationType)) {
     return relationType;
   }
+  const projectId = targetProjectId(deps, args);
+  if (isToolError(projectId)) {
+    return projectId;
+  }
   return rejectionsAsToolErrors(() =>
-    relate(deps.env.db, visibleId(deps, sourceId), visibleId(deps, targetId), relationType),
+    relate(
+      deps.env.db,
+      editableId(deps, projectId, sourceId),
+      editableId(deps, projectId, targetId),
+      relationType,
+    ),
   );
 }
 
@@ -679,7 +736,6 @@ export async function memoryFeedback(
   }
   return rejectionsAsToolErrors(() => {
     const outcome = recordFeedback(deps.env, {
-      projectId: deps.projectId,
       verdicts: parsed.verdicts,
       at: new Date().toISOString(),
     });
@@ -731,6 +787,7 @@ const SCOPE_PROPERTY = { type: "string", enum: [...MEMORY_SCOPES] };
 const TITLE_PROPERTY = { type: "string", maxLength: TITLE_MAX_CHARS };
 const CONTENT_PROPERTY = { type: "string", maxLength: CONTENT_MAX_CHARS };
 const ABSTRACT_PROPERTY = { type: "string", maxLength: ABSTRACT_MAX_CHARS };
+const PROJECT_DIR_PROPERTY = { type: "string", maxLength: PROJECT_DIR_MAX_CHARS };
 
 export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
@@ -756,6 +813,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         questions: QUESTIONS_PROPERTY,
         scope: SCOPE_PROPERTY,
         abstract: ABSTRACT_PROPERTY,
+        project_dir: PROJECT_DIR_PROPERTY,
         resolution: {
           type: "object",
           properties: {
@@ -780,6 +838,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         limit: { type: "integer", minimum: 1, maximum: SEARCH_LIMIT_MAX },
         type: TYPE_PROPERTY,
         scope: SCOPE_PROPERTY,
+        project_dir: PROJECT_DIR_PROPERTY,
       },
       required: ["query"],
     },
@@ -799,6 +858,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         before: ID_PROPERTY,
         limit: { type: "integer", minimum: 1, maximum: LIST_LIMIT_MAX },
         project: { type: "string", enum: [ALL_PROJECTS] },
+        project_dir: PROJECT_DIR_PROPERTY,
       },
     },
     run: memoryList,
@@ -824,6 +884,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         keywords: KEYWORDS_PROPERTY,
         anchors: ANCHORS_PROPERTY,
         questions: QUESTIONS_PROPERTY,
+        project_dir: PROJECT_DIR_PROPERTY,
       },
       required: ["id"],
     },
@@ -832,7 +893,11 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "memory_delete",
     description: "Delete a memory by id or unique prefix, together with its relations.",
-    inputSchema: { type: "object", properties: { id: ID_PROPERTY }, required: ["id"] },
+    inputSchema: {
+      type: "object",
+      properties: { id: ID_PROPERTY, project_dir: PROJECT_DIR_PROPERTY },
+      required: ["id"],
+    },
     run: memoryDelete,
   },
   {
@@ -844,6 +909,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         source_id: ID_PROPERTY,
         target_id: ID_PROPERTY,
         relation_type: { type: "string", maxLength: RELATION_TYPE_MAX_CHARS },
+        project_dir: PROJECT_DIR_PROPERTY,
       },
       required: ["source_id", "target_id", "relation_type"],
     },

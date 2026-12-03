@@ -38,6 +38,7 @@ Recalled constraints start with `Apply —`, procedures with `Follow —`. Apply
 
 - `type`: `semantic` facts, `procedural` how-tos, `episodic` events, `pattern` corrections and preferences.
 - `scope=user` only for what holds across projects (the user, their tools); `scope=project` otherwise.
+- A project lesson about a repository other than the session's directory (a session opened in a parent folder, work in a sibling repository): pass that repository's absolute path as `project_dir` to `memory_store`, and to `memory_search` or `memory_list` when you check what it already holds. Recall can inject a memory of the repository you work in: `memory_get` and `memory_feedback` take its id as printed, while `memory_update`, `memory_delete` and `memory_relate` need that repository's `project_dir`.
 - `kind`: `constraint`, `preference`, `fact`, `procedure` or `belief`.
 - `conflict_key`: a stable lowercase dotted key, the same every time the same question is answered — `project.primary_database`, `test.command.backend`, `team.reviewers`.
 - `cardinality`: `single` when the slot holds one current value, `multi` when several coexist.
@@ -66,7 +67,7 @@ A rejection message names the resolution to use instead. An exact duplicate of a
 
 - Recall shows abstracts with the full id; read the body with `memory_get`.
 - Hook recall injects active memories only; `memory_search` also finds memories in `hypothesis` and names each result's `state`.
-- `memory_list` browses memories newest first, without content, filtered by state, kind, type or scope; pass its `next_cursor` as `before` for the next page. `project: "all"` shows every project's memories, read-only.
+- `memory_list` browses memories newest first, without content, filtered by state, kind, type or scope; pass its `next_cursor` as `before` for the next page. `project: "all"` shows every project's memories; another project's memory changes only through its `project_dir`.
 - `memory_update` edits title, abstract, content, keywords or anchors, and questions in place; keywords, anchors and questions replace the stored value whole. Revoked memories are immutable, and scope or kind cannot change: store the memory again, then delete the old one. Importance is derived from feedback, never typed.
 - For a full review with the user, use the `memory-curate` skill.
 - `memory_relate` is for load-bearing connections only, at most 20 per memory.

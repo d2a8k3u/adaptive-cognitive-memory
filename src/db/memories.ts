@@ -270,6 +270,13 @@ export function resolveVisibleMemoryId(db: Db, projectId: string, idOrPrefix: st
   return resolveIdAmong(db, idOrPrefix, { sql: VISIBLE_TO_PROJECT, params: [projectId] });
 }
 
+export function resolveIdOrVisiblePrefix(db: Db, projectId: string, idOrPrefix: string): string {
+  const exact = db.prepare("SELECT id FROM memories WHERE id = ?").pluck().get(idOrPrefix) as
+    | string
+    | undefined;
+  return exact ?? resolveIdAmong(db, idOrPrefix, { sql: VISIBLE_TO_PROJECT, params: [projectId] });
+}
+
 function resolveIdAmong(db: Db, idOrPrefix: string, among: PartitionFilter): string {
   if (idOrPrefix.length === 0) {
     throw new Error("memory id or prefix must not be empty");
