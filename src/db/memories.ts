@@ -251,10 +251,21 @@ export const storedKeyProblem = {
   ),
 } as const;
 
-export function deriveAbstract(content: string): string {
+function firstSentence(content: string): string {
   const text = content.trim();
-  const sentence = text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
-  return sentence.length > ABSTRACT_MAX_CHARS ? sentence.slice(0, ABSTRACT_MAX_CHARS) : sentence;
+  return text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
+}
+
+export function deriveAbstract(content: string): string {
+  return firstSentence(content).slice(0, ABSTRACT_MAX_CHARS);
+}
+
+export function derivedAbstractIsCut(content: string): boolean {
+  return firstSentence(redactWithin(content, CONTENT_MAX_CHARS)).length > ABSTRACT_MAX_CHARS;
+}
+
+export function hasExactDuplicate(env: MemoryEnv, input: StoreInput, projectId: string): boolean {
+  return exactDuplicate(env.db, prepareRow(input, projectId)) !== undefined;
 }
 
 export function passageText(fields: PassageFields): string {

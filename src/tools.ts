@@ -31,7 +31,9 @@ import {
 import {
   type Candidate,
   deleteMemory,
+  derivedAbstractIsCut,
   get,
+  hasExactDuplicate,
   type MemoryEnv,
   type MemoryRecord,
   MemoryRejection,
@@ -457,6 +459,52 @@ function targetProjectId(deps: ToolDeps, args: Record<string, unknown>): string 
   return isToolError(repository) ? repository : (repository?.projectId ?? deps.projectId);
 }
 
+type CompletenessField = "questions" | "abstract";
+
+const MISSING_PART_REQUESTS: Readonly<Record<CompletenessField, string>> = {
+  questions:
+    "questions (3 to 6 short prompts a user would type when this memory matters, in English and the user's language)",
+  abstract: `abstract (one complete sentence of at most ${ABSTRACT_MAX_CHARS} characters in the form "When X, do Y, because Z"; the first sentence of content is longer)`,
+};
+
+function missingParts(input: StoreInput): readonly CompletenessField[] {
+  const missing: CompletenessField[] = [];
+  if (input.questions.length === 0) {
+    missing.push("questions");
+  }
+  if (input.abstract === undefined && derivedAbstractIsCut(input.content)) {
+    missing.push("abstract");
+  }
+  return missing;
+}
+
+function writesRow(env: MemoryEnv, input: StoreInput, projectId: string): boolean {
+  switch (input.resolution?.action) {
+    case "NOOP":
+      return false;
+    case undefined:
+    case "ADD":
+      return !hasExactDuplicate(env, input, projectId);
+    case "UPDATE":
+    case "SUPERSEDE":
+      return true;
+  }
+}
+
+function incompleteMemoryError(
+  env: MemoryEnv,
+  input: StoreInput,
+  projectId: string,
+): ToolErrorValue | undefined {
+  const missing = missingParts(input);
+  const [firstMissing] = missing;
+  if (firstMissing === undefined || !writesRow(env, input, projectId)) {
+    return undefined;
+  }
+  const requests = missing.map((part) => MISSING_PART_REQUESTS[part]).join(" and ");
+  return fieldError(firstMissing, `nothing was stored: add ${requests}, then repeat the same call`);
+}
+
 export async function memoryStore(
   deps: ToolDeps,
   args: Record<string, unknown>,
@@ -481,8 +529,10 @@ export async function memoryStore(
       `content restates a line of ${restated.source}, which every session already loads; store only what a future session could not re-derive from the code, git history or CLAUDE.md`,
     );
   }
-  return rejectionsAsToolErrors(async () =>
-    storeToolResult(await store(deps.env, input, projectId), input),
+  return rejectionsAsToolErrors(
+    async () =>
+      incompleteMemoryError(deps.env, input, projectId) ??
+      storeToolResult(await store(deps.env, input, projectId), input),
   );
 }
 
@@ -808,7 +858,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: "memory_store",
     description:
-      "Store one durable lesson the moment it appears, without asking first: after a user correction the rule and its reason, a non-obvious convention you inferred, or the reasoning behind a solved problem (not the fix; the diff holds it). Store only what a future session could not re-derive from the code, git history or CLAUDE.md; content restating a line of CLAUDE.md, .claude/rules or the auto-memory MEMORY.md is rejected. English, one topic, insight first, searchable terms; scope=user only for facts that hold across projects. Always give kind, a stable lowercase dotted conflict_key naming the slot (project.primary_database, team.reviewers), cardinality, and value_text for a single-valued key. Add questions users would type when it matters, in English and their language. If the answer is needs_resolution, repeat the same call with resolution {action, target}: SUPERSEDE a changed single-valued fact, UPDATE to refine the same fact, NOOP when it is already known, ADD for a genuinely different memory.",
+      'Store one durable lesson the moment it appears, without asking first: after a user correction the rule and its reason, a non-obvious convention you inferred, the reasoning behind a solved problem (not the fix; the diff holds it), or the correct call after a command failed. Store only what a future session could not re-derive from the code, git history or CLAUDE.md; content restating a line of CLAUDE.md, .claude/rules or MEMORY.md is rejected. English, one topic, insight first; scope=user only for facts that hold across projects. Always give kind, a stable lowercase dotted conflict_key naming the slot (project.primary_database), cardinality, value_text for a single-valued key, and, unless NOOP, questions users would type, in English and their language. abstract: one sentence, "When X, do Y, because Z". On needs_resolution, repeat the call with resolution {action, target}: SUPERSEDE a changed single-valued fact, UPDATE to refine the same fact, NOOP when already known, ADD for a different memory.',
     inputSchema: {
       type: "object",
       properties: {

@@ -26,7 +26,7 @@ Rules for every memory:
 - Store only what a future session could not re-derive from the code, git history or the project's always-loaded instruction file. The server rejects content that restates a line of the instruction files it reads.
 - English, one topic per memory, insight first, then the reason.
 - Searchable terms: file paths, module names, commands, error signatures.
-- `questions`: 3–6 short prompts a user would type when this memory matters — the task or the symptom, not the answer (`How do I run the billing tests?`, `pytest fails with too many connections`). Write them in English and in the language the user writes in. Recall compares every prompt with each question, so they are how a memory is found in any language.
+- `questions`: required unless the resolution is `NOOP`. 3–6 short prompts a user would type when this memory matters — the task or the symptom, not the answer (`How do I run the billing tests?`, `pytest fails with too many connections`). Write them in English and in the language the user writes in. Recall compares every prompt with each question, so they are how a memory is found in any language.
 - Do not ask the user before saving. Do not store agent, task or system text: write the lesson in your own words.
 
 The hooks never store anything and never flag a correction or a remember request: notice those yourself, in any language, and store them right away. After a failing command later passed, the Stop hook returns a memory checkpoint when you finish the turn without a store: for a failed command store what you expected, what happened, why and the correct call for next time, or say there is none, then finish.

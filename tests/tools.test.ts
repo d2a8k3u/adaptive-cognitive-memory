@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/cfg";
 import { type OpenedDb, openDatabase } from "../src/db/database";
-import type { MemoryEnv } from "../src/db/memories";
+import { type MemoryEnv, store } from "../src/db/memories";
 import type { InstructionSources } from "../src/instructions";
 import { targetLookup } from "../src/keys";
 import { toolCandidates } from "../src/search";
@@ -878,6 +878,171 @@ describe("tools", () => {
         anchors: [],
         warning: expect.stringContaining("anchor"),
       });
+    });
+  });
+
+  describe("memory completeness", () => {
+    const LATER_SENTENCE = "Further details live in the runbook.";
+    const FIRST_SENTENCE_AT_THE_CAP = `${"a".repeat(199)}. ${LATER_SENTENCE}`;
+    const FIRST_SENTENCE_OVER_THE_CAP = `${"a".repeat(200)}. ${LATER_SENTENCE}`;
+
+    function storedState(deps: ToolDeps) {
+      const rowsOf = (table: string) => deps.env.db.prepare(`SELECT * FROM ${table}`).all();
+      return {
+        memories: rowsOf("memories"),
+        passageVectors: rowsOf("memories_vec"),
+        questionVectors: rowsOf("questions_vec"),
+        embedded: [...embedState.passageInputs],
+      };
+    }
+
+    function refusedField(outcome: unknown): string | undefined {
+      return isToolError(outcome) ? outcome.error.field : "accepted";
+    }
+
+    it.each([
+      { name: "no resolution", resolutionFor: () => undefined },
+      { name: "ADD", resolutionFor: () => ({ action: "ADD" }) },
+      { name: "UPDATE", resolutionFor: (target: string) => ({ action: "UPDATE", target }) },
+      { name: "SUPERSEDE", resolutionFor: (target: string) => ({ action: "SUPERSEDE", target }) },
+    ])(
+      "refuses a new memory without questions on $name, after at most one read and before embedding",
+      async ({ resolutionFor }) => {
+        const deps = openDeps();
+        const target = await storedId(deps, storeArgs());
+        const before = storedState(deps);
+
+        for (const questions of [undefined, []]) {
+          const prepare = vi.spyOn(deps.env.db, "prepare");
+          const outcome = await memoryStore(
+            deps,
+            storeArgs({
+              content: "Roll back by redeploying the previous tag.",
+              questions,
+              resolution: resolutionFor(target),
+            }),
+          );
+          const statements = prepare.mock.calls.length;
+          prepare.mockRestore();
+
+          expect(refusedField(outcome)).toBe("questions");
+          expect(statements).toBeLessThanOrEqual(1);
+          expect(storedState(deps)).toEqual(before);
+        }
+      },
+    );
+
+    it("refuses a memory whose derived abstract would be cut", async () => {
+      const outcomeOf = (overrides: Record<string, unknown>) =>
+        memoryStore(openDeps(), storeArgs({ anchors: ["scripts/release.sh"], ...overrides }));
+      const created = { id: expect.any(String), action: "created" };
+
+      expect(refusedField(await outcomeOf({ content: FIRST_SENTENCE_OVER_THE_CAP }))).toBe(
+        "abstract",
+      );
+      expect(await outcomeOf({ content: FIRST_SENTENCE_AT_THE_CAP })).toEqual(created);
+      expect(
+        await outcomeOf({
+          content: FIRST_SENTENCE_OVER_THE_CAP,
+          abstract: "When a deploy fails, run the release script, because it restores the tag",
+        }),
+      ).toEqual(created);
+    });
+
+    it("names everything missing in one message, so the first retry is stored", async () => {
+      const deps = openDeps();
+      const incomplete = storeArgs({
+        content: FIRST_SENTENCE_OVER_THE_CAP,
+        anchors: ["scripts/release.sh"],
+        questions: undefined,
+      });
+
+      const refused = await memoryStore(deps, incomplete);
+      const retried = await memoryStore(deps, {
+        ...incomplete,
+        questions: ["How is a deploy rolled back?"],
+        abstract: "When a deploy fails, run the release script, because it restores the tag",
+      });
+
+      expect(refused).toEqual({
+        error: {
+          field: "questions",
+          message:
+            'nothing was stored: add questions (3 to 6 short prompts a user would type when this memory matters, in English and the user\'s language) and abstract (one complete sentence of at most 200 characters in the form "When X, do Y, because Z"; the first sentence of content is longer), then repeat the same call',
+        },
+      });
+      expect(retried).toEqual({ id: expect.any(String), action: "created" });
+    });
+
+    it("asks nothing when no row is written", async () => {
+      const deps = openDeps();
+      const id = await storedId(deps, storeArgs());
+      const withoutQuestions = storeArgs({ questions: undefined });
+      const supportAndState = () =>
+        deps.env.db.prepare("SELECT support_count, state FROM memories").all();
+
+      const known = await memoryStore(deps, {
+        ...withoutQuestions,
+        content: "Roll back by redeploying the previous tag.",
+        resolution: { action: "NOOP", target: id },
+      });
+      const repeated = await memoryStore(deps, withoutQuestions);
+      const added = await memoryStore(deps, { ...withoutQuestions, resolution: { action: "ADD" } });
+
+      expect([known, repeated, added]).toEqual(Array(3).fill({ id, action: "noop" }));
+      expect(supportAndState()).toEqual([{ support_count: 3, state: "active" }]);
+
+      await memoryFeedback(deps, { wrong: [id] });
+      expect(supportAndState()).toMatchObject([{ state: "hypothesis" }]);
+      await memoryStore(deps, withoutQuestions);
+      expect(supportAndState()).toMatchObject([{ state: "active" }]);
+    });
+
+    it("refuses restated content before it asks for anything", async () => {
+      const sources = emptyInstructionSources();
+      writeFileSync(
+        join(sources.projectDir, "CLAUDE.md"),
+        "- Run database migrations with alembic only, never by hand.\n",
+      );
+
+      const outcome = await memoryStore(
+        openDeps(undefined, sources),
+        storeArgs({ content: "Run database migrations with Alembic only", questions: undefined }),
+      );
+
+      expect(refusedField(outcome)).toBe("content");
+    });
+
+    it.each([
+      { field: "title", value: "deploy rollback v2" },
+      { field: "anchors", value: ["scripts/release.sh"] },
+      { field: "content", value: FIRST_SENTENCE_OVER_THE_CAP },
+    ])("edits the $field of a memory stored without questions", async ({ field, value }) => {
+      const deps = openDeps();
+      const outcome = await store(
+        deps.env,
+        {
+          title: "deploy rollback",
+          content: "Roll back via the release script.",
+          type: "procedural",
+          kind: "procedure",
+          conflictKey: "deploy.rollback",
+          cardinality: "multi",
+          valueText: "",
+          keywords: "",
+          anchors: [],
+          questions: [],
+          scope: "project",
+        },
+        deps.projectId,
+      );
+      if (outcome.outcome !== "written") {
+        throw new Error(`store failed: ${JSON.stringify(outcome)}`);
+      }
+
+      const updated = await memoryUpdate(deps, { id: outcome.result.id, [field]: value });
+
+      expect(updated).toMatchObject({ id: outcome.result.id, [field]: value, questions: [] });
     });
   });
 

@@ -198,6 +198,21 @@ describe("cli export and import", () => {
     ).toBe(0);
   });
 
+  it("imports a memory without questions and with a cut abstract", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const target = pluginEnv();
+    const file = join(mkdtempSync(join(tmpdir(), "acm-transfer-files-")), "incomplete.jsonl");
+    const incomplete = { abstract: "a".repeat(200), content: `${"a".repeat(250)}. More detail.` };
+    writeFileSync(file, fileOf(EXPORT_HEADER, { ...VALID_MEMORY, ...incomplete }));
+
+    expect(await importFrom(target, file)).toBe(0);
+    expect(
+      withDb(target, (db) =>
+        db.prepare("SELECT id, abstract, content, questions FROM memories").all(),
+      ),
+    ).toEqual([{ id: VALID_MEMORY.id, ...incomplete, questions: "[]" }]);
+  });
+
   it("exports a capped title and abstract holding an unredacted secret as lines the import accepts", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});

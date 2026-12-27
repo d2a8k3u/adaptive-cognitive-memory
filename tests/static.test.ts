@@ -12,6 +12,8 @@ import {
   conflictKeyProblem,
   KEYWORDS_MAX_CHARS,
   keywordsProblem,
+  QUESTION_MAX_CHARS,
+  QUESTIONS_MAX_ITEMS,
   questionsProblem,
   VALUE_TEXT_MAX_CHARS,
   valueTextProblem,
@@ -493,6 +495,7 @@ const FIELD_ROW_LIMITS: readonly { readonly field: string; readonly limit: strin
   { field: "keywords", limit: `${KEYWORDS_MAX_CHARS} characters` },
   { field: "anchors", limit: `${ANCHORS_MAX_ITEMS} anchors` },
   { field: "anchors", limit: `${ANCHOR_MAX_CHARS} characters` },
+  { field: "questions", limit: `${QUESTION_MAX_CHARS} characters` },
 ];
 
 function fieldRow(reference: string, field: string): string {
@@ -569,6 +572,9 @@ describe("authoring standard docs", () => {
       `\`namespace.topic\` with namespace one of ${CONFLICT_KEY_NAMESPACES.map((namespace) => `\`${namespace}\``).join(", ")}`,
     );
     expect(row).toContain(`a command head of at most ${MAX_HEAD_WORDS} words`);
+    expect(row.split("optional:")[0]).toContain(
+      `\`questions\` (1–${QUESTIONS_MAX_ITEMS} × ≤${QUESTION_MAX_CHARS}`,
+    );
   });
 
   it("the docs state the authoring rejections and that import applies the same key rules", () => {

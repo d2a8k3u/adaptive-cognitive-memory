@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.storedKeyProblem = exports.storedKeys = exports.MemoryRejection = void 0;
 exports.deriveAbstract = deriveAbstract;
+exports.derivedAbstractIsCut = derivedAbstractIsCut;
+exports.hasExactDuplicate = hasExactDuplicate;
 exports.passageText = passageText;
 exports.resolveMemoryId = resolveMemoryId;
 exports.resolveVisibleMemoryId = resolveVisibleMemoryId;
@@ -81,10 +83,18 @@ exports.storedKeyProblem = {
     anchors: asStored(authoring_1.anchorsProblem, isTextList, (anchors) => (0, authoring_1.redactedAnchorProblem)(anchors, exports.storedKeys.anchors(anchors))),
     questions: asStored(authoring_1.questionsProblem, isTextList, (questions) => (0, authoring_1.questionsProblem)(exports.storedKeys.questions(questions))),
 };
-function deriveAbstract(content) {
+function firstSentence(content) {
     const text = content.trim();
-    const sentence = text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
-    return sentence.length > cfg_1.ABSTRACT_MAX_CHARS ? sentence.slice(0, cfg_1.ABSTRACT_MAX_CHARS) : sentence;
+    return text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
+}
+function deriveAbstract(content) {
+    return firstSentence(content).slice(0, cfg_1.ABSTRACT_MAX_CHARS);
+}
+function derivedAbstractIsCut(content) {
+    return firstSentence((0, redact_1.redactWithin)(content, cfg_1.CONTENT_MAX_CHARS)).length > cfg_1.ABSTRACT_MAX_CHARS;
+}
+function hasExactDuplicate(env, input, projectId) {
+    return exactDuplicate(env.db, prepareRow(input, projectId)) !== undefined;
 }
 function passageText(fields) {
     const tail = [fields.content, fields.keywords].filter((part) => part !== "");
