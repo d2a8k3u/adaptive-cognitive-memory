@@ -337,6 +337,7 @@ export function scoreLabels(
       lines
         .filter(
           (line) =>
+            events.get(line.key)?.sidechain === false &&
             line.sessionId === moment.sessionId &&
             line.contextStart === contextStart &&
             line.at <= moment.at,

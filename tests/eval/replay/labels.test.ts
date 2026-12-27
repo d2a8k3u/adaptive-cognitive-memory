@@ -507,6 +507,7 @@ describe("scoreLabels", () => {
       }),
     ],
     [CALL_KEY, replayEvent("PreToolUse", CALL_KEY, { at: callAt })],
+    ["subagent-call", replayEvent("PreToolUse", "subagent-call", { sidechain: true })],
     ["next-start", replayEvent("SessionStart", "next-start", { at: "2026-12-14T10:00:00.000Z" })],
   ]);
 
@@ -536,6 +537,7 @@ describe("scoreLabels", () => {
       1,
     ],
     ["in another session as missed", { sessionId: "session-2" }, 1],
+    ["only to a subagent as missed", { key: "subagent-call", event: "PreToolUse" }, 1],
   ])("counts a needed memory shown %s", (_name, shownLine, missed) => {
     const score = scoreLabels([label(CALL_KEY, [memoryId(1)])], events, [
       line(memoryId(1), shownLine),
