@@ -1,6 +1,6 @@
 # Memory authoring standard
 
-The server rejects what no recall path can match; its message names the fix. (guidance) is not checked.
+The server rejects what recall cannot match and names the fix. (guidance) is not checked.
 
 | Field | Limit | Form | Good | Bad |
 |---|---|---|---|---|
@@ -19,11 +19,13 @@ The server rejects what no recall path can match; its message names the fix. (gu
 An anchor matches exactly what a hook derives before the tool call:
 
 - before Bash, a command head of at most 3 words (`pytest`, `git commit`, `docker exec django`), also inside `bash -c`;
-- before Read, Edit or Write, the tool name, the project-relative path (`billing/tax.py`), a directory prefix ending in `/` (`migrations/versions/`), the basename with or without its extension (`pyproject.toml`, `Dockerfile`) or an extension (`.vue`); an extension fires on every such file, so keep it for rules that hold for all (guidance);
-- an upper-case ticket id as it appears in the branch (`TOUCH-4945`);
+- before Read, Edit or Write, the tool name, the project-relative path (`billing/tax.py`), a directory prefix ending in `/` (`migrations/versions/`), the basename with or without its extension (`pyproject.toml`, `Dockerfile`) or an extension (`.vue`); keep an extension for rules about every such file (guidance);
+- an upper-case ticket id as in the branch (`TOUCH-4945`);
 - an error code or class name (`ENOENT`).
 
-Anchor a path of more than 3 space-separated words by directory prefix or extension.
+Anchor a path of more than 3 space-separated words by directory or extension.
+
+An anchor matching more than 5 of 100 recent tool calls is refused; narrow `.py` to `migrations/versions/`.
 
 Good anchors: `pytest` `git commit` `uv run pytest` `billing/tax.py` `migrations/versions/` `pyproject.toml` `Dockerfile` `.vue` `pages/[id].vue` `TOUCH-4945` `ENOENT` `ModuleNotFoundError`
 Bad anchors: `/Users/me/app/billing/tax.py` `./scripts/release.sh` `billing\tax.py` `src/*.ts` `uv run pytest tests/test_tax.py` `touch-4945`
@@ -32,7 +34,7 @@ Bad anchors: `/Users/me/app/billing/tax.py` `./scripts/release.sh` `billing\tax.
 
 | Namespace | Area | Example |
 |---|---|---|
-| `project` | the project and its business rules; the catch-all | `project.primary_database` |
+| `project` | business rules; the catch-all | `project.primary_database` |
 | `build` | compiling, bundling, linting, type checks, CI, code generation | `build.lint_command` |
 | `test` | test commands, data, style, mocks, benchmarks | `test.command.backend` |
 | `deploy` | targets, releases, infrastructure, operations, monitoring | `deploy.target` |

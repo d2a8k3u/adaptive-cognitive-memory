@@ -147,6 +147,10 @@ Further tables count lines and events rather than pairs:
 | Events with a line | For each event type, how many events were replayed, at how many of them each build shows a line, and what share of its judged lines Claude marked not applicable. |
 | User rules never shown at a session start | Your user-scope constraints and preferences older than the window that no replayed session start shows. |
 | Labelled moments missed by one build only | In "Labelled moments", after you [label](#label-the-moments): the moments where one build misses a needed memory and the other does not. With fewer than 6 of them the row reads `no evidence`, because even a one-sided split that small can be chance. A line shown again changes no labelled moment, since the memory already counts as shown there. |
+| Muted | A column of the list of lost used memories: whether the new build [muted a trigger](recall.md#muted-triggers) of that memory in the window, and how often. |
+| Muted triggers | The triggers muted at the end of the window: memory id, event, sessions judged and sessions used. |
+| Stored anchors above 5 of 100 tool calls | The anchors of active memories that are too broad to be stored, counted against the tool calls in the new build's store, and how many memories hold them. With fewer than 1,000 recorded calls it says `not measured`. |
+| Rows kept by the schema change | For `memories`, `verdicts`, `injections` and `recall_events` of your copy: the number of rows, and whether opening it with the new build leaves the old columns unchanged. |
 
 The report gives no single score. A verdict is Claude's own opinion, a build that shows less raises the used share by itself, and a line only the new build shows has no verdict of its own.
 

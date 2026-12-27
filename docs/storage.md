@@ -6,7 +6,8 @@ One SQLite database (WAL, `busy_timeout` 5000 ms, short immediate transactions) 
 - `relations` (explicit, capped at 20 per source), `memories_vec` (sqlite-vec, float[384] cosine over title, content and keywords, with a `state` column so KNN filters to active rows), `questions_vec` (one vector per recall question, with the memory's scope, project and state so KNN filters inside the query), `memories_fts` (FTS5 over title, abstract, conflict key, keywords and value).
 - `transitions`: every supersession, promotion, demotion and reactivation with its evidence.
 - `verdicts`: every explicit `used`, `not_applicable` or `wrong` verdict with its session and time, the evidence the lifecycle decides on.
-- `injections`, `receipt_sessions`, `recall_events`: what each session was shown, which sessions gave receipts, and one row per recall hook run with the number of rows it injected (kept to the newest 10,000 at each session start).
+- `injections`, `receipt_sessions`, `recall_events`: what each session was shown, with the anchor that brought a line before a tool call or after a failed command; which sessions gave receipts; and one row per recall hook run with the number of rows it injected (kept to the newest 10,000 at each session start). The row for a tool call also holds 12-character hashes of up to 200 anchors the call could match, which `memory_store` and `memory_update` count to refuse a broad anchor. No command or path text is stored, and command forms with a word after a flag, or that redaction would change, are left out. Someone who can read the store can still guess a short word from its hash.
+- `muted_anchors`: the [muted triggers](recall.md#muted-triggers), each with its judged and used sessions.
 - `session_signals`, `command_failures`: capture moments. `failure_recalls`: the session and command heads whose failure already injected. Session start drops closed signals, command failures and failure recalls older than 30 days.
 - `project_settings`: the per-project recall switch.
 
@@ -22,6 +23,21 @@ All three hosts read and write one store in the shared data directory: `ACM_DATA
 - `.moving/`, staging for a [store move](#move-the-claude-code-store), on the same filesystem as the final path.
 
 The directory is created with owner-only permissions. Nothing in it is host-specific, so a memory stored from one host is recalled on the others.
+
+## Update every host together
+
+This version uses schema 10. The first start of any host with it migrates the store, adding columns, a table and an index. From then on an older plugin version refuses that store and asks you to update it, so update every host that shares the store at the same time:
+
+1. Quit every session on every host.
+2. Take a copy of the store. `<store>` is your `memory.sqlite` and `<copy>` a new file outside the data directory:
+
+   ```bash
+   sqlite3 "<store>" ".backup '<copy>'"
+   ```
+
+3. Update the plugin on every host, then start them.
+
+To go back, quit every session on every host, remove `memory.sqlite-wal` and `memory.sqlite-shm` beside the store, copy `<copy>` over `memory.sqlite` and put the older plugin version back on every host. Everything written after you took the copy is lost.
 
 ## Move the Claude Code store
 
@@ -66,6 +82,6 @@ To resume an interrupted move, run the same command again. When `moved.json` poi
 The move leaves the legacy store untouched, so a rollback loses nothing. Quit every Claude Code session first, then do one of:
 
 - Keep the pre-move state: delete `moved.json` from the legacy directory. Claude Code then uses the legacy store as it was at the move.
-- Keep what was written after the move: with every session on every host quit (so the shared database is checkpointed), remove the legacy `memory.sqlite-wal` and `memory.sqlite-shm`, copy the shared `memory.sqlite` over the legacy `memory.sqlite`, and delete `moved.json`. Or point the older plugin at the shared database with `ACM_DB_PATH=<shared dir>/memory.sqlite`; plugin 0.3.0 honours it and the schema version is unchanged.
+- Keep what was written after the move: with every session on every host quit (so the shared database is checkpointed), remove the legacy `memory.sqlite-wal` and `memory.sqlite-shm`, copy the shared `memory.sqlite` over the legacy `memory.sqlite`, and delete `moved.json`. The copied store is at schema 10, so a plugin version older than this one cannot read it (see [Update every host together](#update-every-host-together)).
 
 Export and import is not a lossless rollback, because export leaves verdicts, injections, session tables and recall switches behind.

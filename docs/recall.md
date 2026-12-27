@@ -30,8 +30,16 @@ The first line appears only on Claude Code, at session start while native auto m
 |---|---|---|
 | `SessionStart` | the active constraints and preferences of the user and the project, ranked by derived importance, then rows injected fewer than 500 injection events ago, then recency; on a branch carrying a ticket id then up to 3 rows keyed with it (see below); on `resume` and `compact` also every row injected earlier in the session | `recall_budget_tokens` (1200) |
 | `UserPromptSubmit` | admission, then KNN over each memory's vector and its recall questions plus FTS5 candidates, then the prompt gate (see [Prompt recall](#prompt-recall)); at most 3 rows, best score first | `recall_budget_tokens` (1200) |
-| `PreToolUse` (`Bash\|Edit\|Write\|Read`) | no embedding: the Bash command head (`pytest`, `git commit`, `uv run pytest` → also `pytest`), the heads of a command run through `bash -c`, `sh -c`, `zsh -c`, `docker exec`, `docker compose exec` or `docker-compose exec`, options before `-c` or `exec` included (`docker exec -it django bash -c "pytest -x"` → `docker exec django`, `pytest`) and the project paths its arguments name with their directory prefixes (`go test ./internal/it/...` → `internal/it/`), or the tool name as the host calls it and the read or edited path (`Edit` on Claude Code, `edit` on OpenCode, `apply_patch` on Codex, relative path, basename, directory prefixes, extensions) matched exactly against each memory's anchors | `pretool_budget_tokens` (300) |
-| `PostToolUseFailure` (`Bash`) | no embedding: terms of the redacted error text and the failed command, matched exactly against each memory's anchors, once per session and command (see below) | `pretool_budget_tokens` (300) |
+| `PreToolUse` (`Bash\|Edit\|Write\|Read`) | no embedding: the Bash command head (`pytest`, `git commit`, `uv run pytest` → also `pytest`), the heads of a command run through `bash -c`, `sh -c`, `zsh -c`, `docker exec`, `docker compose exec` or `docker-compose exec`, options before `-c` or `exec` included (`docker exec -it django bash -c "pytest -x"` → `docker exec django`, `pytest`) and the project paths its arguments name with their directory prefixes (`go test ./internal/it/...` → `internal/it/`), or the tool name as the host calls it and the read or edited path (`Edit` on Claude Code, `edit` on OpenCode, `apply_patch` on Codex, relative path, basename, directory prefixes, extensions) matched exactly against each memory's anchors, closest match first | `pretool_budget_tokens` (300) |
+| `PostToolUseFailure` (`Bash`) | no embedding: terms of the redacted error text and the failed command, matched exactly against each memory's anchors, closest match first, once per session and command (see below) | `pretool_budget_tokens` (300) |
+
+Before a tool call and after a failed command, the line with the closest anchor match comes first, so it is the one that survives when the budget cuts the list:
+
+- For a file: the project-relative path, then the basename, the directory prefixes (deeper first), the extensions (longer first) and last the tool name.
+- For a Bash command: the paths its arguments name, then the command heads, longer before shorter (`git push origin` before `git push`).
+- After a failed command: the terms of the error text, then the command, longer before shorter.
+
+An anchor that is [muted](#muted-triggers) for a memory no longer recalls it at that moment.
 
 Recall on a prompt, before a tool call and after a failed command follows the repository being worked in, not the directory the session was opened in. For Read, Edit and Write that is the git repository holding the file; for a prompt and for Bash it is the git repository of the working directory the host reports. Its memories are recalled and its paths are matched relative to its root, so a session opened in a folder above several repositories recalls each one's memories while it works there. Outside any git repository, and when the session itself was opened inside that repository, the session's project is used. `SessionStart` always uses the session's project.
 
@@ -81,6 +89,19 @@ Terms come from the error text Claude Code passes, redacted first and cut to its
 
 The command is the last one of the call, leaving out `cd` and similar and whatever its output is piped into: in `cd web && npm test | tail` it is `npm test`. In a loop or an `if` it is the command inside, heredoc bodies are skipped, and wrappers such as `sudo` or `npx` are dropped. A one-word command matches an anchor equal to that word: `pytest -q` matches `pytest`. A longer command matches by its first two or three words, cut at the first flag: `git push origin main` matches `git push` and `git push origin`, and `uv run pytest -q` matches `uv run` and `uv run pytest`. The first word of a longer command alone never recalls it. Unlike recall before a tool call, this does not look inside `bash -c` or `docker exec`.
 
-A failed command shows a line even when a session start, a prompt or an earlier tool call already showed it, but not when the recall for that same call did. Failure recall runs once per session and command: the first failure that injects something uses that command up for the rest of the session, even after it passes, so a later failure of it stays silent even when its error names another memory. A failure that injects nothing leaves the command unused. Failures show one memory at most once until the next session start.
+A failed command shows a line even when a session start, a prompt or an earlier tool call already showed it, but not when the recall before that same call did. With parallel tool calls on Claude Code there is one exception: when a newer call of the session has started in between, the line can show again. Failure recall runs once per session and command: the first failure that injects something uses that command up for the rest of the session, even after it passes, so a later failure of it stays silent even when its error names another memory. A failure that injects nothing leaves the command unused. Failures show one memory at most once until the next session start.
 
 It shares the PreToolUse budget (`pretool_budget_tokens`), does nothing while recall is off and loads no model. The error text is never stored; only the command head is, for the resolution moment. To make a lesson come back on its error, put the code, class name or module name into `anchors`. To make it come back when a command fails, anchor it on that command.
+
+## Muted triggers
+
+A trigger is one anchor of one memory at one moment, either before a tool call or after a failed command. Recall mutes a trigger whose line keeps showing and is almost never used: it was judged in at least 10 sessions and marked `used` in at most 10% of them. A session counts once, and only by a `memory_feedback` verdict given after the line showed. The check runs when a `not_applicable` or `wrong` verdict arrives.
+
+A muted trigger stops only that anchor at that moment. The memory's other anchors still work, the same anchor still works at the other moment, and recall at session start and on a prompt is not affected. Constraints and preferences can be muted too.
+
+All muted triggers of a memory come back when:
+
+- the memory gets a `used` verdict, for example after `memory_search` found it. The earlier verdicts stay counted, so the next useless showing mutes a trigger again if `used` sessions are still at most 10% of its judged sessions.
+- its title, abstract, content or anchors are edited, with `memory_update` or a `memory_store` resolved as `UPDATE`. Counting then starts from zero. Editing only `questions` or `keywords` changes nothing.
+
+`memory_status` lists them under `muted_triggers`: how many there are for this project and user scope, and the newest 10 with the memory's id and title, the moment, the anchor, the judged and used sessions and the time it was muted.

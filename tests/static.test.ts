@@ -7,6 +7,7 @@ import {
   ANCHORS_MAX_ITEMS,
   type AuthoringProblem,
   anchorsProblem,
+  broadAnchorFaults,
   CONFLICT_KEY_MAX_CHARS,
   CONFLICT_KEY_NAMESPACES,
   conflictKeyProblem,
@@ -21,7 +22,9 @@ import {
 import { ticketId } from "../src/branch";
 import { ABSTRACT_MAX_CHARS, CONTENT_MAX_CHARS, TITLE_MAX_CHARS } from "../src/cfg";
 import { LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, LIST_PAGE_MAX_CHARS } from "../src/db/listing";
+import { SCHEMA_VERSION } from "../src/db/schema";
 import { MAX_HEAD_WORDS } from "../src/keys";
+import { TRIGGER_MUTE_MAX_USED_SHARE, TRIGGER_MUTE_MIN_JUDGED_SESSIONS } from "../src/lifecycle";
 import { TICKET_ROWS_MAX } from "../src/search";
 import { snippetLine } from "../src/statusline";
 import { hostToolName, MEMORY_SERVER_KEY } from "../src/toolnames";
@@ -325,6 +328,25 @@ describe("recall docs", () => {
       "put the ticket id, upper-case as it appears in the branch, into both `keywords` and `anchors`",
     );
   });
+
+  it("recall doc muted triggers section names both mute limits from their owner, the way back and where to see it", () => {
+    const section = markdownSection(recall, "## Muted triggers").join("\n");
+
+    expect(section).toContain(`at least ${TRIGGER_MUTE_MIN_JUDGED_SESSIONS} sessions`);
+    expect(section).toContain(`at most ${TRIGGER_MUTE_MAX_USED_SHARE * 100}%`);
+    expect(section).toContain("`used`");
+    expect(section).toContain("`memory_status`");
+  });
+
+  it("storage doc says to update every host together and to take a copy before the schema change", () => {
+    const section = markdownSection(docText("storage.md"), "## Update every host together").join(
+      "\n",
+    );
+
+    expect(section).toContain(`schema ${SCHEMA_VERSION}`);
+    expect(section).toContain("every host");
+    expect(section).toContain(`sqlite3 "<store>" ".backup '<copy>'"`);
+  });
 });
 
 const KEY_LIMIT_DECLARATION = /(?:conflict_key|value_text|keywords?|anchors?)\w*\s*=\s*\d/i;
@@ -503,7 +525,39 @@ function fieldRow(reference: string, field: string): string {
   return reference.split("\n").find((line) => line.startsWith(`| ${field} |`)) ?? "";
 }
 
+const BREADTH_PROBE_ANCHOR = "pytest";
+const BREADTH_PROBE_MAX_CALLS = 100_000;
+
+function breadthLimits(): { readonly percent: string; readonly minCalls: string } {
+  for (let calls = 1; calls <= BREADTH_PROBE_MAX_CALLS; calls += 1) {
+    const [fault] = broadAnchorFaults([BREADTH_PROBE_ANCHOR], {
+      calls,
+      matches: new Map([[BREADTH_PROBE_ANCHOR, calls]]),
+    });
+    const percent = /the limit is (\d+)/.exec(fault ?? "")?.[1];
+    if (percent !== undefined) {
+      return { percent, minCalls: calls.toLocaleString("en-US") };
+    }
+  }
+  throw new Error("an anchor that matches every call is never refused");
+}
+
 describe("authoring standard docs", () => {
+  it("the reference names the anchor breadth limit from its owner", () => {
+    expect(authoringReference()).toContain(
+      `more than ${breadthLimits().percent} of 100 recent tool calls`,
+    );
+  });
+
+  it("the tools doc names the anchor breadth limits from their owner and the muted_triggers field", () => {
+    const { percent, minCalls } = breadthLimits();
+    const store = docLine("tools.md", "| `memory_store` |");
+
+    expect(store).toContain(`more than ${percent} of 100 recent tool calls`);
+    expect(store).toContain(`fewer than ${minCalls} recorded tool calls`);
+    expect(docLine("tools.md", "| `memory_status` |")).toContain("`muted_triggers`");
+  });
+
   it("the reference names every limit from its owner in its field's row and every conflict key namespace", () => {
     const reference = authoringReference();
 

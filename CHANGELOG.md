@@ -7,6 +7,10 @@
 - A failed or passed command is named by the last real command of the call: `for f in a b; do npm test; done` was `done` and is now `npm test`.
 - A line shown at session start comes back once, at the first prompt, tool call or failed command it matches.
 - A failed Bash command shows the memory anchored on that command, also one already shown earlier in the session, once per session and command: after a failed `git push origin main`, a memory anchored on `git push` comes back.
+- Breaking: the store moves to schema 10. Update every host that shares it at the same time and [take a copy of the store first](docs/storage.md#update-every-host-together), because an older plugin version refuses an updated store.
+- Before a tool call and after a failed command, the closest anchor match comes first, so it is the line kept when the budget cuts the list.
+- An anchor that keeps bringing a line nobody uses is [muted](docs/recall.md#muted-triggers) for that memory, before a tool call or after a failed command, constraints and preferences included. A `used` verdict or an edit of the memory brings it back, and `memory_status` lists what is muted.
+- `memory_store` and `memory_update` refuse an anchor that matches more than 5 of 100 recent tool calls.
 
 ## 1.2.0 (2026-12-03)
 
