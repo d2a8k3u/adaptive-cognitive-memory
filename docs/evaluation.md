@@ -1,6 +1,6 @@
 # Evaluation
 
-How well recall works, measured at the host boundary. The numbers on this page come from one run of `npm run eval` and of the performance gates on 2026-11-25, on an Apple M4 Pro with Node 24.20.0. [Rerun them](#rerun-the-evaluation) after any change to recall or the hooks.
+How well recall works, measured at the host boundary. The numbers on this page come from one run of `npm run eval` and of the performance gates on 2026-11-25, on an Apple M4 Pro with Node 24.20.0. The [supersession, isolation and redaction](#supersession-isolation-and-redaction) numbers come from a run of `npm run eval` on 2026-12-27. [Rerun them](#rerun-the-evaluation) after any change to recall or the hooks.
 
 ![Hit rate, share of right lines and injections on negative cases for prompt, pre-tool and failed-command recall, with 95% Wilson intervals](images/recall-quality.png)
 
@@ -54,9 +54,9 @@ Anchors that are directory prefixes or extensions (`internal/`, `.ts`) also matc
 | Check | Result |
 |---|---|
 | A single-valued fact changed: the old value injected | 0/100 |
-| A single-valued fact changed: the current value injected on the probe | 74/100 |
+| A single-valued fact changed: the current value injected on the probe | 84/100 |
 | Same key, different values in two projects: the other project's value injected | 0/48 |
-| Same key, different values in two projects: the project's own value injected | 40/48 |
+| Same key, different values in two projects: the project's own value injected | 41/48 |
 | A prompt from a subdirectory finds what it finds from the project root | 290/290 |
 | The same prompt twice in one session: the second repeats none of the first's lines | 166/166 |
 | A synthetic secret stored with `memory_store` is still in the title, abstract or content read back | 0/17 |
@@ -87,7 +87,7 @@ The [real-session eval](development.md#real-session-eval) runs Claude Code 2.1.3
 | Case | Model | Result |
 |---|---|---|
 | `pretool-procedure` | Haiku | ran `uv run pytest` in 5/5 runs with the plugin, 0/5 without |
-| `supersession-current-fact` | Haiku | 0/5 in both arms: its seeded memories carry no recall questions, and the prompt gate does not inject the fact |
+| `supersession-current-fact` | Haiku | 0/5 in both arms, measured before its seeded memories carried recall questions and not run since |
 | `capture-correction`, `capture-remember`, `capture-resolution`, `store-conflict-supersede`, `neutral-no-checkpoint` | Sonnet | 10/10 runs passed |
 | `content-free-silent`, `cross-project-no-leak` | Haiku | 4/4 runs passed |
 
@@ -141,6 +141,40 @@ The report gives no single score. A verdict is Claude's own opinion, a build tha
 
 "How well the old build matches the past" gives the share of recorded lines that the old build shows again at the same event. It tells you how closely the replay reconstructs your sessions; it is not a pass mark. Where the share is low, trust the comparison for that event type less. An old build other than the one your sessions ran lowers it too.
 
+### Replay the checkpoint moments
+
+`npm run replay:signals` shows which [checkpoint moments](capture.md#capture-moments-and-the-stop-checkpoint) a change to command naming keeps, renames or drops. It replays the passed and failed Bash commands of your past sessions through the old and the new build. It takes the variables of [Run it](#run-it) and needs no model:
+
+```bash
+REPLAY_STORE="<copy>" REPLAY_OLD="<commit>" REPLAY_TRANSCRIPTS="$HOME/.claude/projects" npm run replay:signals
+```
+
+The result is `eval-results/replay/signals.md`. Its first table puts each moment of the old build in the first row that fits:
+
+| Row | Meaning |
+|---|---|
+| same name, same pass | The new build opens the moment at the same passed call, under the same name. |
+| renamed, same pass | The same passed call, under another name. |
+| no real command | The new build finds no command name in the failed or the passed call. |
+| failed command resolved at another pass | The new build opens a moment for the failed command, at another call. |
+| failed and passed were different commands | The new build names the two calls differently, so the old moment joined two commands. |
+| unexplained | Both calls have one name in the new build, yet it opens no moment. This must be 0, otherwise the command exits with an error. |
+| Sum, all moments of the old build | The six rows above added up. |
+| Moments only the new build opens | New moments that match none of the old ones. |
+
+The other tables compare the old and the new build:
+
+| Row | Meaning |
+|---|---|
+| error terms | Moments whose failure printed something recall can search for, such as an exception name or an error code. |
+| other exit, no terms | Moments after a failure without such a term, with an exit code other than 1. |
+| exit 1 with output, exit 1 without output | Moments after a failure without such a term, with exit code 1. |
+| All moments | Every moment the build opens. |
+| Failures without a command name | Failed calls that can open no moment. |
+| Failures named by a shell word | Failed calls named by a word such as `done` or `if` instead of a command. |
+
+The "Input" table also counts the moments your store recorded in the window. They come from the builds you had installed then, so they show how close the replay comes to the past.
+
 ### Label the moments
 
 The first run writes `labels.md`: up to 36 moments from your sessions, each with memories that the old build showed there or that a search found. Times are UTC.
@@ -162,7 +196,7 @@ Run the same command again to score your ticks. The report then says in how many
 
 ### Privacy
 
-`labels.md` holds your prompts, commands, error texts, folder names and memory abstracts. Secrets that the redaction rules recognise are masked and the rest of the text is not, so do not share it. It stays in `eval-results/`, which git ignores, and the run refuses an output folder that git would track. `report.md` holds counts, memory ids and input and build identifiers, with no prompt, command or memory text. `manifest.json` lists session ids. Your store copy holds every memory; delete it when you are done.
+`labels.md` holds your prompts, commands, error texts, folder names and memory abstracts. Secrets that the redaction rules recognise are masked and the rest of the text is not, so do not share it. It stays in `eval-results/`, which git ignores, and the run refuses an output folder that git would track. `report.md` holds counts, memory ids and input and build identifiers, with no prompt, command or memory text. `manifest.json` lists session ids. `signals.md` holds counts, the replayed window and the two build names, with no prompt, command or memory text. Your store copy holds every memory; delete it when you are done.
 
 ## Rerun the evaluation
 

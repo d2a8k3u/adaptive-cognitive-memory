@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: `memory_store` refuses a new memory without `questions`, or without `abstract` when the first sentence of `content` is longer than 200 characters. The error names what to add, so repeat the same call with it. Import and existing memories are unchanged.
+- The checkpoint after a failed command that later passed asks for what was expected, what happened, why and the correct call for next time, with that command in `anchors` and with recall questions.
+- A failed or passed command is named by the last real command of the call: `for f in a b; do npm test; done` was `done` and is now `npm test`.
+
 ## 1.2.0 (2026-12-03)
 
 - `memory_list` takes `anchored`: `false` lists only memories without anchors, so the procedures and constraints that never come back before a tool call can be found.
