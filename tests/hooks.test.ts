@@ -1066,49 +1066,115 @@ describe("hooks session dedup", () => {
     expect(injectedContext(prompt, "UserPromptSubmit")).toContain(droppedId);
   }, 60_000);
 
-  it.each([
-    { kind: "constraint", atSessionStart: true, atPrompt: false },
-    { kind: "procedure", atSessionStart: false, atPrompt: true },
-  ] as const)(
-    "delivers a $kind once per session: at session start $atSessionStart, at the matching prompt $atPrompt",
-    async ({ kind, atSessionStart, atPrompt }) => {
+  describe("after a session start", () => {
+    const MEMORY_ID = "01J8GZSQHOOKDEDUP0000000BBBB";
+    const ABSTRACT = "blue green deploy needs the maintenance flag";
+    const START: HookFields = { hook_event_name: "SessionStart", source: "startup" };
+    const COMPACT_START: HookFields = { hook_event_name: "SessionStart", source: "compact" };
+    const MATCHING_PROMPT: HookFields = { hook_event_name: "UserPromptSubmit", prompt: ABSTRACT };
+    const READ_TAX: HookFields = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: join(CWD, "billing", "tax.py") },
+    };
+    const RUN_TESTS: HookFields = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+    };
+    const MISSING_FILE_FAILURE: HookFields = {
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_input: { command: "node server.js" },
+      tool_use_id: "toolu_dedup",
+      error: "Exit code 1\nError: ENOENT: no such file or directory, open 'settings.json'",
+      is_interrupt: false,
+    };
+
+    async function showings(
+      seeded: Pick<SeededMemory, "kind" | "anchors" | "vector">,
+      events: readonly HookFields[],
+    ): Promise<{ shown: boolean[]; stderr: string }> {
       const { env, config } = freshEnv();
-      const memoryId = "01J8GZSQHOOKDEDUP0000000BBBB";
       await seedMemories(config, [
         {
-          id: memoryId,
+          id: MEMORY_ID,
           projectId: PROJECT_ID,
           scope: "project",
           type: "procedural",
-          kind,
           title: "deploy steps",
-          abstract: "blue green deploy needs the maintenance flag",
+          abstract: ABSTRACT,
           content: "BODY-MARKER-7d11 full runbook body",
           importance: 0.7,
-          vector: true,
+          ...seeded,
         },
       ]);
+      const results: HookResult[] = [];
+      for (const event of events) {
+        results.push(
+          await spawnHook(env, JSON.stringify({ cwd: CWD, session_id: "session-three", ...event })),
+        );
+      }
+      return {
+        shown: results.map(({ stdout }) => stdout.includes(MEMORY_ID)),
+        stderr: results.map(({ stderr }) => stderr).join(""),
+      };
+    }
 
-      const sessionStart = await spawnHook(
-        env,
-        JSON.stringify({ hook_event_name: "SessionStart", cwd: CWD, session_id: "session-three" }),
-      );
-      const prompt = await spawnHook(
-        env,
-        JSON.stringify({
-          hook_event_name: "UserPromptSubmit",
-          cwd: CWD,
-          session_id: "session-three",
-          prompt: "blue green deploy needs the maintenance flag",
-        }),
+    it.each([
+      { kind: "constraint", atFirstStart: true },
+      { kind: "procedure", atFirstStart: false },
+    ] as const)(
+      "shows a $kind at session start and once more at its first matching prompt",
+      async ({ kind, atFirstStart }) => {
+        const result = await showings({ kind, vector: true }, [
+          START,
+          MATCHING_PROMPT,
+          MATCHING_PROMPT,
+          COMPACT_START,
+          MATCHING_PROMPT,
+        ]);
+
+        expect(result).toEqual({ shown: [atFirstStart, true, false, true, true], stderr: "" });
+      },
+      60_000,
+    );
+
+    it.each([
+      { call: "Read of an anchored file", anchor: "billing/tax.py", event: READ_TAX },
+      { call: "anchored Bash command", anchor: "npm test", event: RUN_TESTS },
+    ])(
+      "shows a constraint from session start again at the first matching tool call: $call",
+      async ({ anchor, event }) => {
+        const result = await showings({ kind: "constraint", anchors: [anchor] }, [
+          START,
+          event,
+          event,
+        ]);
+
+        expect(result).toEqual({ shown: [true, true, false], stderr: "" });
+      },
+      60_000,
+    );
+
+    it("spends the one repeat across prompts and tool calls", async () => {
+      const result = await showings(
+        { kind: "constraint", anchors: ["billing/tax.py"], vector: true },
+        [START, READ_TAX, MATCHING_PROMPT],
       );
 
-      expect(sessionStart.stdout.includes(memoryId)).toBe(atSessionStart);
-      expect(prompt.stderr).toBe("");
-      expect(prompt.stdout.includes(memoryId)).toBe(atPrompt);
-    },
-    60_000,
-  );
+      expect(result).toEqual({ shown: [true, true, false], stderr: "" });
+    }, 60_000);
+
+    it("shows a line from session start again with a failure that names its error", async () => {
+      const result = await showings({ kind: "constraint", anchors: ["ENOENT"] }, [
+        START,
+        MISSING_FILE_FAILURE,
+      ]);
+
+      expect(result).toEqual({ shown: [true, true], stderr: "" });
+    }, 60_000);
+  });
 });
 
 describe("hooks feedback receipt", () => {

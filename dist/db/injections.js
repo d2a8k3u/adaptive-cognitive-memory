@@ -1,7 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.sessionInjectedIds = sessionInjectedIds;
-exports.contextInjectedIds = contextInjectedIds;
+exports.idsShownSinceStart = idsShownSinceStart;
 exports.recentInjectionEventTimes = recentInjectionEventTimes;
 exports.recordReceipt = recordReceipt;
 exports.recordInjections = recordInjections;
@@ -12,12 +12,13 @@ function sessionInjectedIds(db, sessionId) {
         .all(sessionId);
     return new Set(rows.map((row) => row.id));
 }
-function contextInjectedIds(db, sessionId) {
+function idsShownSinceStart(db, { sessionId, now }) {
     const rows = db
         .prepare(`SELECT DISTINCT memory_id AS id FROM injections
        WHERE session_id = ? AND at >= COALESCE(
-         (SELECT max(at) FROM injections WHERE session_id = ? AND event = 'SessionStart'), '')`)
-        .all(sessionId, sessionId);
+         (SELECT max(at) FROM injections WHERE session_id = ? AND event = 'SessionStart'), '')
+         AND (event <> 'SessionStart' OR at = ?)`)
+        .all(sessionId, sessionId, now);
     return new Set(rows.map((row) => row.id));
 }
 function recentInjectionEventTimes(db, limit) {

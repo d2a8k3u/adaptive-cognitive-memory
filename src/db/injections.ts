@@ -9,6 +9,11 @@ export interface InjectionRecord {
   readonly memoryIds: readonly string[];
 }
 
+export interface SessionMoment {
+  readonly sessionId: string;
+  readonly now: string;
+}
+
 export function sessionInjectedIds(db: Db, sessionId: string): Set<string> {
   const rows = db
     .prepare("SELECT DISTINCT memory_id AS id FROM injections WHERE session_id = ?")
@@ -16,14 +21,15 @@ export function sessionInjectedIds(db: Db, sessionId: string): Set<string> {
   return new Set(rows.map((row) => row.id));
 }
 
-export function contextInjectedIds(db: Db, sessionId: string): Set<string> {
+export function idsShownSinceStart(db: Db, { sessionId, now }: SessionMoment): Set<string> {
   const rows = db
     .prepare(
       `SELECT DISTINCT memory_id AS id FROM injections
        WHERE session_id = ? AND at >= COALESCE(
-         (SELECT max(at) FROM injections WHERE session_id = ? AND event = 'SessionStart'), '')`,
+         (SELECT max(at) FROM injections WHERE session_id = ? AND event = 'SessionStart'), '')
+         AND (event <> 'SessionStart' OR at = ?)`,
     )
-    .all(sessionId, sessionId) as { id: string }[];
+    .all(sessionId, sessionId, now) as { id: string }[];
   return new Set(rows.map((row) => row.id));
 }
 

@@ -71,7 +71,9 @@ async function withDatabase(config, work) {
     }
 }
 function alreadyInjected(opened, scope) {
-    return scope.sessionId === undefined ? new Set() : (0, injections_1.contextInjectedIds)(opened.db, scope.sessionId);
+    return scope.sessionId === undefined
+        ? new Set()
+        : (0, injections_1.idsShownSinceStart)(opened.db, { sessionId: scope.sessionId, now: scope.now });
 }
 function recordRecall(opened, scope, event, injectedIds) {
     if (scope.sessionId !== undefined) {

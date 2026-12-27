@@ -10,7 +10,7 @@ import type { Db, OpenedDb } from "./db/database";
 import { pruneRecallEvents, type RecallEventName, recordRecallEvent } from "./db/events";
 import { claimFailureRecall, pruneFailureRecalls } from "./db/failures";
 import {
-  contextInjectedIds,
+  idsShownSinceStart,
   recentInjectionEventTimes,
   recordInjections,
   recordReceipt,
@@ -177,7 +177,9 @@ async function withDatabase(
 }
 
 function alreadyInjected(opened: OpenedDb, scope: HookScope): ReadonlySet<string> {
-  return scope.sessionId === undefined ? new Set() : contextInjectedIds(opened.db, scope.sessionId);
+  return scope.sessionId === undefined
+    ? new Set()
+    : idsShownSinceStart(opened.db, { sessionId: scope.sessionId, now: scope.now });
 }
 
 function recordRecall(
