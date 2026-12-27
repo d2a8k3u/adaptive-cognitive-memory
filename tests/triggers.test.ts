@@ -287,6 +287,19 @@ describe("muting a trigger", () => {
     expect(mutes(opened).map((mute) => mute.memoryId)).toEqual(kinds);
   });
 
+  it("mutes on a wrong verdict as on a not applicable one", () => {
+    const opened = openStore();
+    seedMemory(opened, [VUE]);
+    judgeUseless(opened, sessionRange(1, JUST_BELOW_THRESHOLD), { anchor: VUE });
+
+    show(opened, { session: THRESHOLD, minute: minuteOf(THRESHOLD), anchor: VUE });
+    judge(opened, { session: THRESHOLD, minute: minuteOf(THRESHOLD) + 1, verdict: "wrong" });
+
+    expect(mutes(opened)).toEqual([
+      { memoryId: MEMORY, anchor: VUE, judgedSessions: THRESHOLD, usedSessions: 0 },
+    ]);
+  });
+
   it("drops the mutes of a deleted memory", () => {
     const opened = openStore();
     seedMemory(opened, [VUE]);
