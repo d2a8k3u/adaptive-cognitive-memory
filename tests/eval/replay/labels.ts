@@ -35,6 +35,7 @@ const SHEET_FILE = "labels.md";
 const DRAW_FILE = "labels-draw.json";
 const NEW_OWNER_ONLY_FILE = { flag: "wx", mode: 0o600 } as const;
 const MOMENT_TEXT_MAX_CHARS = 600;
+const SEARCH_TEXT_MAX_CHARS = 2_000;
 const ISO_MINUTE_CHARS = "2026-12-14T09:12".length;
 const HEADING_START = "## ";
 const BOX_START = "- [";
@@ -127,16 +128,20 @@ function momentText(event: ReplayEvent): string {
   }
 }
 
+function searchText(event: ReplayEvent): string {
+  return momentText(event).slice(0, SEARCH_TEXT_MAX_CHARS);
+}
+
 function searchQuery(event: ReplayEvent, typedPrompts: readonly ReplayEvent[]): string | undefined {
   const inSession = typedPrompts.filter(({ sessionId }) => sessionId === event.sessionId);
   if (event.event === "SessionStart") {
     const first = inSession[0];
-    return first && momentText(first);
+    return first && searchText(first);
   }
   const lastBefore = inSession.filter(({ at }) => at < event.at).at(-1);
   return event.event === "PreToolUse" && lastBefore !== undefined
-    ? `${momentText(event)}\n${momentText(lastBefore)}`
-    : momentText(event);
+    ? `${searchText(event)}\n${searchText(lastBefore)}`
+    : searchText(event);
 }
 
 export function probes(events: readonly ReplayEvent[]): ReadonlyMap<string, string> {

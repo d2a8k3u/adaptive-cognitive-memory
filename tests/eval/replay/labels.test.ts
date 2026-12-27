@@ -221,6 +221,13 @@ describe("probes", () => {
     typedPrompt("p5", "asked elsewhere", "2026-12-14T09:10:00.000Z", "session-2"),
   ];
   const readCall: HostInput = { tool_name: "Read", tool_input: { file_path: "/work/shop/a.ts" } };
+  const longestPrompt = "p".repeat(2_000);
+  const longestCommand = "c".repeat(2_000);
+  const longPrompt = typedPrompt("p1", `${longestPrompt}!`, earlier);
+  const longCall: HostInput = {
+    tool_name: "Bash",
+    tool_input: { command: `${longestCommand}!` },
+  };
 
   it.each<[string, ReplayEvent, readonly ReplayEvent[], string | undefined]>([
     ["a prompt", typedPrompt("probe", "ship it", AT), history, "ship it"],
@@ -259,6 +266,24 @@ describe("probes", () => {
       replayEvent("SessionStart", "probe"),
       history.filter(({ typed }) => !typed),
       undefined,
+    ],
+    [
+      "the first 2,000 characters of a prompt",
+      typedPrompt("probe", `${longestPrompt}!`, AT),
+      [],
+      longestPrompt,
+    ],
+    [
+      "the first 2,000 characters of a command and of the prompt before it",
+      replayEvent("PreToolUse", "probe", { input: longCall }),
+      [longPrompt],
+      `${longestCommand}\n${longestPrompt}`,
+    ],
+    [
+      "the first 2,000 characters of the prompt after a start",
+      replayEvent("SessionStart", "probe"),
+      [longPrompt],
+      longestPrompt,
     ],
   ])("searches for %s", (_name, event, others, query) => {
     expect(probes([...others].reverse().concat(event)).get("probe")).toBe(query);

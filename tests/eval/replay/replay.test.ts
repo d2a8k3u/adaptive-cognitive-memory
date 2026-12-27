@@ -311,6 +311,21 @@ describe("replay run", () => {
     });
   });
 
+  it("matches recorded lines on the recorded context, not on what the replay showed before", async () => {
+    const run = fixture();
+    run.append(bash("09:01:30", DEPLOY));
+
+    await replayed(run);
+
+    const report = output(run, "report.md");
+    expect(cells(report, "PreToolUse | from the window start")).toEqual([
+      "from the window start",
+      "100.0% (1/1)",
+      "1",
+      "0",
+    ]);
+  });
+
   it("keeps private text in the sheet only", async () => {
     const run = fixture();
 
