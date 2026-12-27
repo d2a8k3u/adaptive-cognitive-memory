@@ -325,6 +325,51 @@ describe("replay run", () => {
     ]);
   });
 
+  it("reports a trigger both builds mute, the same way twice", async () => {
+    const migrate = `${MARKER} migrate`;
+    const sessions = Array.from({ length: 11 }, (_, index) => ({
+      id: `m${index}`,
+      minute: `10:${index + 10}`,
+    }));
+    let noisy = "";
+    const run = fixture((store, projectId) => {
+      const seeded = seedStore(store, projectId);
+      noisy = addMemory(store, { projectId, kind: "procedure", anchors: [migrate] });
+      const judge = store.db.prepare(
+        `INSERT INTO verdicts (session_id, memory_id, verdict, at)
+         VALUES (?, ?, 'not_applicable', ?)`,
+      );
+      for (const { id, minute } of sessions.slice(0, -1)) {
+        judge.run(id, noisy, clock(`${minute}:30`));
+      }
+      recordRecall(store, SESSION, "PreToolUse", clock("10:40:00"));
+      return seeded;
+    });
+    for (const { id, minute } of sessions) {
+      run.addSession(id, bash(`${minute}:00`, migrate));
+    }
+
+    await replayed(run);
+    const report = output(run, "report.md");
+    await replayed(run);
+
+    expect(output(run, "report.md")).toBe(report);
+    expect(report).not.toContain(MARKER);
+    expect({
+      lines: cells(report, "PreToolUse").slice(0, 2),
+      muted: cells(report, `\`${noisy}\``),
+      lost: cells(report, "Not applicable, gone"),
+      memories: cells(report, "memories"),
+      anchors: cells(report, "Stored anchors above 5 of 100 tool calls"),
+    }).toEqual({
+      lines: ["11", "11"],
+      muted: ["PreToolUse", "10", "0"],
+      lost: ["0", "0", "0", "0"],
+      memories: ["3", "yes"],
+      anchors: ["not measured, fewer than 1000 tool calls recorded"],
+    });
+  });
+
   it("counts repeats in a subagent apart from one in the main session", async () => {
     const inMain = `${MARKER} migrate`;
     const inSubagent = [`${MARKER} audit`, `${MARKER} lint`] as const;
@@ -375,6 +420,8 @@ describe("replay run", () => {
       "Lines by their own event",
       "Events with a line",
       "Start coverage",
+      "Trigger check",
+      "Rows kept by the schema change",
       "Paired",
     ]) {
       expect(report).toContain(`\n| ${table} |`);

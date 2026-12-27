@@ -66,6 +66,10 @@ interface StateOp {
   readonly state: MemoryState;
 }
 
+interface VerdictOp extends StoredVerdict {
+  readonly kind: "verdict";
+}
+
 export type StoreOp =
   | StateOp
   | {
@@ -75,13 +79,7 @@ export type StoreOp =
       readonly event: string;
       readonly memoryIds: readonly string[];
     }
-  | {
-      readonly kind: "verdict";
-      readonly at: string;
-      readonly sessionId: string;
-      readonly memoryId: string;
-      readonly verdict: FeedbackVerdict;
-    }
+  | VerdictOp
   | { readonly kind: "receipt"; readonly at: string; readonly sessionId: string };
 
 type Statement = Database.Statement<unknown[]>;
@@ -98,6 +96,7 @@ const SIDE_TABLES = [
   "session_signals",
   "recall_events",
 ] as const;
+const MUTES_TABLE = "muted_anchors";
 const COUNT_VERDICT_SQL: Readonly<Record<FeedbackVerdict, string | undefined>> = {
   used: "UPDATE memories SET used_count = used_count + 1 WHERE id = ?",
   wrong: "UPDATE memories SET wrong_count = wrong_count + 1 WHERE id = ?",
@@ -316,6 +315,13 @@ export function removeInjections(
   }
 }
 
+function hasTable(db: Db, name: string): boolean {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !==
+    undefined
+  );
+}
+
 export function rewind(engine: Engine, store: OpenedDb, history: StoreHistory, from: string): void {
   const { db } = store;
   db.transaction(() => {
@@ -323,7 +329,8 @@ export function rewind(engine: Engine, store: OpenedDb, history: StoreHistory, f
     for (const { table, time } of DATED_TABLES) {
       db.prepare(`DELETE FROM ${table} WHERE ${time} >= ?`).run(from);
     }
-    for (const table of SIDE_TABLES) {
+    const sideTables = hasTable(db, MUTES_TABLE) ? [...SIDE_TABLES, MUTES_TABLE] : SIDE_TABLES;
+    for (const table of sideTables) {
       db.prepare(`DELETE FROM ${table}`).run();
     }
     rewindStates(engine, store, history, from);
@@ -333,6 +340,24 @@ export function rewind(engine: Engine, store: OpenedDb, history: StoreHistory, f
       history.memories.map(({ id }) => id),
     );
   }).immediate();
+}
+
+function wasShown(db: Db, { sessionId, memoryId }: VerdictOp): boolean {
+  return (
+    prepared(db, "SELECT 1 FROM injections WHERE session_id = ? AND memory_id = ? LIMIT 1").get(
+      sessionId,
+      memoryId,
+    ) !== undefined
+  );
+}
+
+function settleVerdict(engine: Engine, db: Db, op: VerdictOp): void {
+  const { settleTriggers } = engine.writers;
+  if (settleTriggers === undefined || (op.verdict === "used" && !wasShown(db, op))) {
+    return;
+  }
+  const verdicts = { used: [], wrong: [], not_applicable: [], [op.verdict]: [op.memoryId] };
+  settleTriggers(db, { sessionId: op.sessionId, verdicts, at: op.at });
 }
 
 export function applyOp(engine: Engine, store: OpenedDb, op: StoreOp): void {
@@ -357,6 +382,7 @@ export function applyOp(engine: Engine, store: OpenedDb, op: StoreOp): void {
         prepared(db, countVerdict).run(op.memoryId);
       }
       engine.writers.refreshImportance(db, [op.memoryId]);
+      settleVerdict(engine, db, op);
     }
   }
 }

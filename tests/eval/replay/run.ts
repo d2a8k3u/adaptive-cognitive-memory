@@ -1,11 +1,11 @@
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as eventLoopTurn } from "node:timers/promises";
-import { DB_FILENAME } from "../../../src/cfg";
 import type { OpenedDb } from "../../../src/db/database";
 import type { RecallEventName } from "../../../src/db/events";
 import { fieldOf, stringField } from "../../../src/hosts/request";
-import { armEnv, type Engine } from "./engine";
+import { copyStore, createPassFolder, openArmStore, type StoreCopy } from "./copy";
+import type { Engine } from "./engine";
 import {
   applyOp,
   grouped,
@@ -19,6 +19,7 @@ import {
 } from "./history";
 import type { ArmLine, RecordedLine, ReplayEvent, ShownLines } from "./model";
 import { byTimeThenKey } from "./transcripts";
+import { watchMutes } from "./triggers";
 
 export interface PassInput {
   readonly engine: Engine;
@@ -31,6 +32,7 @@ export interface PassInput {
   readonly from: string;
   readonly mode: "recorded" | "free";
   readonly beforeEvent?: (event: ReplayEvent, store: OpenedDb) => Promise<void>;
+  readonly afterPass?: (store: OpenedDb) => void;
 }
 
 export interface PassResult {
@@ -54,17 +56,12 @@ type FiredOutcome =
   | { readonly outcome: "shown"; readonly ids: readonly string[] }
   | { readonly outcome: "failed"; readonly className: string };
 
-type EnvOfProject = (projectDir: string) => NodeJS.ProcessEnv;
-
 const JOIN_DISTANCE_MAX_MS = 60_000;
 const FAILED_EVENTS_MAX_PERCENT = 1;
 const DEGRADED_CLASS = "Degraded";
-const SCHEMA_TOO_NEW_CLASS = "SchemaTooNewError";
 const SYSTEM_ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
 const WORK_FOLDER_PREFIX = "work-";
-const PASS_FOLDER_PREFIX = "pass-";
 const OWNER_ONLY_DIR_MODE = 0o700;
-const OWNER_ONLY_FILE_MODE = 0o600;
 const POSITIVE_INTEGER = /^[1-9]\d*$/;
 const PID_MAX = 2 ** 31 - 1;
 
@@ -182,20 +179,6 @@ export function errorClass(error: unknown): string {
   return code !== undefined && SYSTEM_ERROR_CODE.test(code) ? `${className} ${code}` : className;
 }
 
-function openArmStore(engine: Engine, env: NodeJS.ProcessEnv, distDir: string): OpenedDb {
-  try {
-    return engine.openStore(env);
-  } catch (error) {
-    if (errorClassName(error) === SCHEMA_TOO_NEW_CLASS) {
-      throw new Error(
-        `the store is newer than the build in ${distDir}: the snapshot must be older than the schema change`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
-}
-
 function opsOfPass({ history, from, mode, replayed }: PassInput): StoreOp[] {
   const ops = storeOps(history, from);
   return mode === "recorded"
@@ -281,7 +264,7 @@ function stopAboveFailureLimit(
 async function replayOnCopy(
   input: PassInput,
   store: OpenedDb,
-  envOf: EnvOfProject,
+  envOf: StoreCopy["envOf"],
 ): Promise<PassResult> {
   const { engine, mode, beforeEvent } = input;
   const events = input.events.filter(({ sessionId }) => input.replayed.has(sessionId));
@@ -319,18 +302,17 @@ async function replayOnCopy(
 
 export async function runPass(input: PassInput): Promise<PassResult> {
   const { engine, distDir, storePath, workDir } = input;
-  const passDir = mkdtempSync(join(workDir, PASS_FOLDER_PREFIX));
+  const passDir = createPassFolder(workDir);
   try {
-    const emptyHome = join(passDir, "home");
-    mkdirSync(emptyHome, { mode: OWNER_ONLY_DIR_MODE });
-    const copy = join(passDir, DB_FILENAME);
-    copyFileSync(storePath, copy);
-    chmodSync(copy, OWNER_ONLY_FILE_MODE);
-    const envOf: EnvOfProject = (projectDir) =>
-      armEnv({ distDir, dataDir: passDir, emptyHome, projectDir });
-    const store = openArmStore(engine, envOf(emptyHome), distDir);
+    const copy = copyStore(storePath, passDir, distDir);
+    const store = openArmStore(engine, copy, distDir);
     try {
-      return await replayOnCopy(input, store, envOf);
+      if (engine.writers.settleTriggers !== undefined) {
+        watchMutes(store.db);
+      }
+      const result = await replayOnCopy(input, store, copy.envOf);
+      input.afterPass?.(store);
+      return result;
     } finally {
       store.db.close();
     }

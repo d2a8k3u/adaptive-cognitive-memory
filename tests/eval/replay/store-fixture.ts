@@ -63,6 +63,17 @@ export function addMemory({ db }: OpenedDb, memory: FixtureMemory = {}): string 
   return id;
 }
 
+export function revertToSchemaV9({ db }: OpenedDb): void {
+  db.exec(`
+    DROP TABLE muted_anchors;
+    DROP INDEX verdicts_memory_session;
+    ALTER TABLE injections DROP COLUMN anchor;
+    ALTER TABLE recall_events DROP COLUMN anchor_digests;
+    ALTER TABLE memories DROP COLUMN triggers_restarted_at;
+    UPDATE meta SET value = '9' WHERE key = 'schema_version';
+  `);
+}
+
 export function addTransition({ db }: OpenedDb, transition: FixtureTransition): void {
   db.prepare(
     `INSERT INTO transitions (memory_id, from_state, to_state, reason, evidence, at)

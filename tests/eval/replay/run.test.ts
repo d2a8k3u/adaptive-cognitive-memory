@@ -558,6 +558,63 @@ describe("replay pass", () => {
     expect(readdirSync(snapshot.workDir)).toEqual([]);
   });
 
+  it("reads the store after the last event", async () => {
+    let remembered = "";
+    const snapshot = snapshotStore((store, projectId) => {
+      remembered = addMemory(store, { projectId, kind: "procedure", anchors: [DEPLOY] });
+    });
+    const events = [hookEvent("deploy", 0, snapshot.projectDir, { command: DEPLOY })];
+    let left: unknown;
+
+    await runPass(
+      passInput(snapshot, events, {
+        mode: "free",
+        afterPass: ({ db }) => {
+          left = db.prepare("SELECT memory_id FROM injections").pluck().all();
+        },
+      }),
+    );
+
+    expect(left).toEqual([remembered]);
+    expect(readdirSync(snapshot.workDir)).toEqual([]);
+  });
+
+  it("removes the copy when reading the store afterwards fails", async () => {
+    const snapshot = snapshotStore();
+
+    const pass = runPass(
+      passInput(snapshot, [], {
+        afterPass: () => {
+          throw new TypeError(PRIVATE_TEXT);
+        },
+      }),
+    );
+
+    await expect(pass).rejects.toThrow(new TypeError(PRIVATE_TEXT));
+    expect(readdirSync(snapshot.workDir)).toEqual([]);
+  });
+
+  it.each([
+    { name: "a build that mutes", settleTriggers: engine.writers.settleTriggers, watched: 1 },
+    { name: "a build that mutes nothing", settleTriggers: undefined, watched: 0 },
+  ])("watches the mutes of $name", async ({ settleTriggers, watched }) => {
+    let triggers: unknown;
+
+    await runPass(
+      passInput(snapshotStore(), [], {
+        engine: { ...engine, writers: { ...engine.writers, settleTriggers } },
+        afterPass: ({ db }) => {
+          triggers = db
+            .prepare("SELECT count(*) FROM temp.sqlite_schema WHERE type = 'trigger'")
+            .pluck()
+            .get();
+        },
+      }),
+    );
+
+    expect(triggers).toBe(watched);
+  });
+
   it("says so when the store is newer than the build", async () => {
     const snapshot = snapshotStore(({ db }) => {
       db.prepare("UPDATE meta SET value = ? WHERE key = 'schema_version'").run(

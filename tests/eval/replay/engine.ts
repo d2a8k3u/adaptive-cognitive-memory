@@ -7,6 +7,7 @@ import type { OpenedDb, openDatabase } from "../../../src/db/database";
 import type { recordInjections, recordReceipt } from "../../../src/db/injections";
 import type { refreshImportance } from "../../../src/db/lifecycle";
 import type { setVecState } from "../../../src/db/transitions";
+import type { settleTriggers } from "../../../src/db/triggers";
 import type { HostProfile, hostProfile } from "../../../src/host";
 import type { HookReply } from "../../../src/hosts/output";
 import { fieldOf, type HookRequest, type HostInput } from "../../../src/hosts/request";
@@ -42,6 +43,7 @@ interface StoreWriters {
   readonly recordReceipt: typeof recordReceipt;
   readonly refreshImportance: typeof refreshImportance;
   readonly setVecState: typeof setVecState;
+  readonly settleTriggers: typeof settleTriggers | undefined;
 }
 
 export interface Engine {
@@ -72,6 +74,7 @@ interface Moment {
 }
 
 const HOOKS_FILE = "hooks.js";
+const TRIGGERS_FILE = "db/triggers.js";
 const IDS_MODULE = "./ids";
 const DEGRADED_LINE_START = "memory degraded (";
 const SHOWN_MEMORY_LINE =
@@ -184,6 +187,9 @@ export function loadEngine(distDir: string, locations: LocationCache): Engine {
     recordReceipt: armFunction("db/injections.js", "recordReceipt"),
     refreshImportance: armFunction("db/lifecycle.js", "refreshImportance"),
     setVecState: armFunction("db/transitions.js", "setVecState"),
+    settleTriggers: existsSync(join(distDir, TRIGGERS_FILE))
+      ? armFunction(TRIGGERS_FILE, "settleTriggers")
+      : undefined,
   };
   const lookups = cachedLookups(
     {

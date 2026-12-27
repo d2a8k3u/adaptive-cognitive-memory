@@ -9,11 +9,24 @@ import { recordFeedback } from "../../../src/db/feedback";
 import { recordInjections, recordReceipt } from "../../../src/db/injections";
 import { recordCommandFailure, resolveCommand } from "../../../src/db/signals";
 import { recordVerdicts } from "../../../src/db/verdicts";
-import type { FeedbackVerdict, FeedbackVerdicts } from "../../../src/lifecycle";
+import {
+  type FeedbackVerdict,
+  type FeedbackVerdicts,
+  TRIGGER_MUTE_MIN_JUDGED_SESSIONS,
+} from "../../../src/lifecycle";
 import { loadEngine, newLocationCache } from "./engine";
-import { applyOp, readHistory, rewind, type StoreHistory, snapshotEnd, storeOps } from "./history";
+import {
+  applyOp,
+  readHistory,
+  rewind,
+  type StoreHistory,
+  type StoreOp,
+  snapshotEnd,
+  storeOps,
+} from "./history";
 import { addMemory, addTransition, openFixtureStore, stateEverywhere } from "./store-fixture";
 
+const DAY = "2026-12-14";
 const FROM = "2026-12-10T00:00:00.000Z";
 const BEFORE = "2026-12-09T10:00:00.000Z";
 const FIRST = "2026-12-11T10:00:00.000Z";
@@ -222,6 +235,92 @@ describe("store history", () => {
       before: { verdicts: 4, memory: { wrong: 4, state: "active" } },
       after: { verdicts: 5, memory: { wrong: 5, state: "active" } },
     });
+  });
+
+  function judgeOp(session: number, memoryId: string, verdict: FeedbackVerdict): StoreOp {
+    return {
+      kind: "verdict",
+      sessionId: `s${session}`,
+      memoryId,
+      verdict,
+      at: `${DAY}T${10 + session}:30:00.000Z`,
+    };
+  }
+
+  function showAtTrigger(store: OpenedDb, session: number, memoryId: string): void {
+    recordInjections(store, {
+      sessionId: `s${session}`,
+      event: "PreToolUse",
+      at: `${DAY}T${10 + session}:00:00.000Z`,
+      memoryIds: [memoryId],
+      anchors: new Map([[memoryId, "git push"]]),
+    });
+  }
+
+  function mutedIds({ db }: OpenedDb): unknown[] {
+    return db.prepare("SELECT memory_id FROM muted_anchors").pluck().all();
+  }
+
+  function mutedStore(): { store: OpenedDb; id: string; mutedBefore: unknown[] } {
+    const store = newStore();
+    const id = addMemory(store);
+    let mutedBefore: unknown[] = [];
+    for (let session = 1; session <= TRIGGER_MUTE_MIN_JUDGED_SESSIONS; session += 1) {
+      mutedBefore = mutedIds(store);
+      showAtTrigger(store, session, id);
+      applyOp(engine, store, judgeOp(session, id, "not_applicable"));
+    }
+    return { store, id, mutedBefore };
+  }
+
+  it("settles triggers after a verdict", () => {
+    const { store, id, mutedBefore } = mutedStore();
+
+    expect({ mutedBefore, mutedAfter: mutedIds(store) }).toEqual({
+      mutedBefore: [],
+      mutedAfter: [id],
+    });
+  });
+
+  it.each([
+    { name: "returns nothing on a used verdict the pass never showed", shown: false },
+    { name: "returns the triggers on a used verdict the pass showed", shown: true },
+  ])("$name", ({ shown }) => {
+    const { store, id } = mutedStore();
+    const session = TRIGGER_MUTE_MIN_JUDGED_SESSIONS + 1;
+    if (shown) {
+      showAtTrigger(store, session, id);
+    }
+
+    applyOp(engine, store, judgeOp(session, id, "used"));
+
+    const usedVerdicts = store.db
+      .prepare("SELECT session_id FROM verdicts WHERE verdict = 'used'")
+      .pluck()
+      .all();
+    expect({ muted: mutedIds(store), usedVerdicts }).toEqual({
+      muted: shown ? [] : [id],
+      usedVerdicts: [`s${session}`],
+    });
+  });
+
+  it("starts without mutes", () => {
+    const { store } = mutedStore();
+
+    rewound(store);
+
+    expect(mutedIds(store)).toEqual([]);
+  });
+
+  it("rewinds a store that has no table for mutes", () => {
+    const store = newStore();
+    const id = addMemory(store, { state: "revoked" });
+    addTransition(store, { memoryId: id, fromState: "active", toState: "revoked", at: FIRST });
+    store.db.exec("DROP TABLE muted_anchors");
+
+    rewound(store);
+
+    expect(stateEverywhere(store, id)).toEqual(inAllTables("active"));
   });
 
   it.each<{ newest: string; rows: Partial<StoreHistory>; end: string | undefined }>([

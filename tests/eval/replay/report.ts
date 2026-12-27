@@ -18,6 +18,7 @@ import {
   type StoreMeasures,
 } from "./measures";
 import type { LabelScore, ReplayWindow, SkipReason, TranscriptStats } from "./model";
+import type { KeptRows, MutedTrigger, TriggerSummary } from "./triggers";
 
 export interface EventCount {
   readonly event: RecallEventName;
@@ -64,6 +65,8 @@ export interface ReportInput {
     readonly old: Readonly<Record<RecallEventName, number>>;
     readonly new: Readonly<Record<RecallEventName, number>>;
   };
+  readonly triggers: TriggerSummary | undefined;
+  readonly keptRows: readonly KeptRows[];
 }
 
 type Cell = string | number;
@@ -81,6 +84,8 @@ const PAIR_ROWS: readonly (readonly [string, PairBucket | "moved"])[] = [
   ["Only in the new build, no verdict", "newUnjudged"],
   ["Kept, first shown at another event", "moved"],
 ];
+
+const TOOL_CALLS_MIN = 1000;
 
 const KNOWN_LIMITS = [
   "Both builds match against today's texts and anchors. Earlier versions are overwritten in the store.",
@@ -326,10 +331,76 @@ function startCoverageTable({
   );
 }
 
-function comparisonSection({ comparisons, events, startCoverage }: ReportInput): string[] {
+function mutedCell(triggers: TriggerSummary | undefined, memoryId: string): string {
+  if (triggers === undefined) {
+    return "not measured";
+  }
+  const mutes = triggers.mutesMade.get(memoryId);
+  return mutes === undefined ? "no" : `yes (${mutes})`;
+}
+
+function byIdEventAndSessions(one: MutedTrigger, other: MutedTrigger): number {
+  if (one.memoryId !== other.memoryId) {
+    return one.memoryId < other.memoryId ? -1 : 1;
+  }
+  return (
+    RECALL_EVENT_NAMES.indexOf(one.event) - RECALL_EVENT_NAMES.indexOf(other.event) ||
+    one.judgedSessions - other.judgedSessions ||
+    one.usedSessions - other.usedSessions
+  );
+}
+
+function mutedBlock(triggers: TriggerSummary | undefined): string {
+  if (triggers === undefined) {
+    return `Muted triggers: ${notMeasured("the new build mutes nothing")}.`;
+  }
+  if (triggers.muted.length === 0) {
+    return "Muted triggers at the end of the window: none.";
+  }
+  return table(
+    ["Muted triggers", "Event", "Sessions judged", "Sessions used"],
+    [...triggers.muted]
+      .sort(byIdEventAndSessions)
+      .map(({ memoryId, event, judgedSessions, usedSessions }) => [
+        code(memoryId),
+        event,
+        judgedSessions,
+        usedSessions,
+      ]),
+  );
+}
+
+function broadAnchorsValue(triggers: TriggerSummary | undefined): string {
+  if (triggers === undefined) {
+    return notMeasured("the new build counts none");
+  }
+  const { calls, anchors, memories } = triggers.broad;
+  return calls < TOOL_CALLS_MIN
+    ? notMeasured(`fewer than ${TOOL_CALLS_MIN} tool calls recorded`)
+    : `${anchors} in ${memories} active memories, ${calls} tool calls recorded`;
+}
+
+function keptRowsTable(keptRows: readonly KeptRows[]): string {
+  return table(
+    ["Rows kept by the schema change", "Rows", "Old columns unchanged"],
+    keptRows.map(({ table: name, rows, unchanged }) => [
+      name.replaceAll("_", " "),
+      rows,
+      unchanged ? "yes" : "no",
+    ]),
+  );
+}
+
+function comparisonSection(input: ReportInput): string[] {
+  const { comparisons, events, startCoverage, triggers, keptRows } = input;
   const ordered = inEventOrder(comparisons);
   const lost = ordered.flatMap(({ event, lostUsed }) =>
-    inIdOrder(lostUsed).map(({ memoryId, sessions }): Cell[] => [event, code(memoryId), sessions]),
+    inIdOrder(lostUsed).map(({ memoryId, sessions }): Cell[] => [
+      event,
+      code(memoryId),
+      sessions,
+      mutedCell(triggers, memoryId),
+    ]),
   );
   const lostTitle = "Used memories the new build loses:";
   return [
@@ -362,11 +433,21 @@ function comparisonSection({ comparisons, events, startCoverage }: ReportInput):
     ),
     ...(lost.length === 0
       ? [`${lostTitle} none.`]
-      : [lostTitle, table(["Event", "Memory", "Sessions"], lost)]),
+      : [
+          lostTitle,
+          table(["Event", "Memory", "Sessions", "Muted"], lost),
+          "Muted says whether the new build muted a trigger of that memory in the window, and how often.",
+        ]),
     "A line that only one build shows counts under the event that showed it. Its verdict is the one the memory got in that session.",
     ownEventTable(ordered),
     eventsWithLineTable(ordered, events.counts),
     startCoverageTable(startCoverage),
+    mutedBlock(triggers),
+    table(
+      ["Trigger check", "New build"],
+      [["Stored anchors above 5 of 100 tool calls", broadAnchorsValue(triggers)]],
+    ),
+    keptRowsTable(keptRows),
   ];
 }
 

@@ -1,31 +1,15 @@
 import { execFileSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../../src/ids";
 import type { MemoryKind } from "../../../src/policy";
 import { testModelEnv } from "../../../vitest.config";
+import { alterFile, copyBuild } from "./build-fixture";
 import { armEnv, type Engine, loadEngine, newLocationCache } from "./engine";
 
 const DIST = join(process.cwd(), "dist");
-const BUILDS = join(
-  process.cwd(),
-  "node_modules",
-  ".cache",
-  "adaptive-cognitive-memory",
-  "replay-engine-test",
-);
 const SEEDED_AT = "2026-10-13T00:00:00.000Z";
 const EVENT_AT = "2026-12-14T09:12:00.000Z";
 const DEPLOY = "zzreplay deploy";
@@ -48,18 +32,21 @@ function repository(): string {
 }
 
 function alteredBuild(file: string, from: string, to: string): string {
-  mkdirSync(BUILDS, { recursive: true });
-  const root = kept(mkdtempSync(join(BUILDS, "build-")));
-  for (const part of ["dist", ".claude-plugin", "package.json"]) {
-    cpSync(join(process.cwd(), part), join(root, part), { recursive: true });
+  const { root, distDir } = copyBuild();
+  kept(root);
+  alterFile(distDir, file, from, to);
+  return distDir;
+}
+
+function buildWithoutTriggers(): string {
+  const { root, distDir } = copyBuild();
+  kept(root);
+  renameSync(join(distDir, "db/triggers.js"), join(distDir, "db/anchor-mutes.js"));
+  alterFile(distDir, "search.js", '"./db/triggers"', '"./db/anchor-mutes"');
+  for (const file of ["db/verdicts.js", "db/memories.js"]) {
+    alterFile(distDir, file, '"./triggers"', '"./anchor-mutes"');
   }
-  const path = join(root, "dist", file);
-  const source = readFileSync(path, "utf8");
-  if (!source.includes(from)) {
-    throw new Error(`${file} no longer contains: ${from}`);
-  }
-  writeFileSync(path, source.replace(from, to));
-  return join(root, "dist");
+  return distDir;
 }
 
 interface Memory {
@@ -226,12 +213,28 @@ describe("replay engine", () => {
       from: "exports.setVecState = setVecState;",
       to: "",
     },
+    {
+      name: "settleTriggers",
+      file: "db/triggers.js",
+      from: "exports.settleTriggers = settleTriggers;",
+      to: "",
+    },
   ])("names a function the build does not have: $name", ({ name, file, from, to }) => {
     const distDir = alteredBuild(file, from, to);
 
     expect(() => loadEngine(distDir, newLocationCache())).toThrow(
       new Error(`${distDir} does not have the function ${name}`),
     );
+  });
+
+  it("has no trigger writer for a build before schema 10", () => {
+    const writerOf = (distDir: string) =>
+      loadEngine(distDir, newLocationCache()).writers.settleTriggers;
+
+    expect([typeof writerOf(DIST), writerOf(buildWithoutTriggers())]).toEqual([
+      "function",
+      undefined,
+    ]);
   });
 
   it("does not count an id quoted inside an abstract", async () => {

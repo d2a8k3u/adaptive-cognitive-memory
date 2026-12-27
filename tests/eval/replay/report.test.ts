@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { broadAnchorFaults } from "../../../src/authoring";
 import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events";
 import type { ArmCount, EventComparison, LineVerdicts, MatchRate } from "./compare";
 import type { LabelScore } from "./model";
 import { type ReportInput, renderReport } from "./report";
+import type { TriggerSummary } from "./triggers";
 
 const FIRST_ID = "01JAAAAAAAAAAAAAAAAAAAAAAA";
 const SECOND_ID = "01JBBBBBBBBBBBBBBBBBBBBBBB";
@@ -64,6 +66,21 @@ function rates(event: RecallEventName, whole: number[], late: number[]): MatchRa
   };
   return [rate("from the window start", whole), rate("from 2026-12-20", late)];
 }
+
+const FULL_TRIGGERS: TriggerSummary = {
+  muted: [
+    { memoryId: FIRST_ID, event: "PreToolUse", judgedSessions: 10, usedSessions: 1 },
+    { memoryId: FIRST_ID, event: "PreToolUse", judgedSessions: 12, usedSessions: 0 },
+    { memoryId: FIRST_ID, event: "PreToolUse", judgedSessions: 12, usedSessions: 1 },
+    { memoryId: FIRST_ID, event: "PostToolUseFailure", judgedSessions: 11, usedSessions: 0 },
+    { memoryId: THIRD_ID, event: "PreToolUse", judgedSessions: 10, usedSessions: 0 },
+  ],
+  mutesMade: new Map([
+    [FIRST_ID, 4],
+    [THIRD_ID, 3],
+  ]),
+  broad: { calls: 1000, anchors: 7, memories: 5 },
+};
 
 const FULL: ReportInput = {
   input: {
@@ -222,6 +239,13 @@ const FULL: ReportInput = {
     old: { SessionStart: 0, UserPromptSubmit: 1, PreToolUse: 0, PostToolUseFailure: 0 },
     new: { SessionStart: 0, UserPromptSubmit: 0, PreToolUse: 3, PostToolUseFailure: 0 },
   },
+  triggers: FULL_TRIGGERS,
+  keptRows: [
+    { table: "memories", rows: 731, unchanged: true },
+    { table: "verdicts", rows: 4102, unchanged: true },
+    { table: "injections", rows: 9120, unchanged: false },
+    { table: "recall_events", rows: 1205, unchanged: true },
+  ],
 };
 
 const EMPTY: ReportInput = {
@@ -254,6 +278,7 @@ const EMPTY: ReportInput = {
     activeMemories: { memories: 0, cutAbstract: 0, withoutQuestions: 0 },
     toolCallNoise: { noisiest: [], fromNoisiest: 0, notApplicable: 0 },
   },
+  triggers: undefined,
 };
 
 const FULL_TEXT = `# Replay of past recall
@@ -326,11 +351,13 @@ A pair is one memory in one session. It counts under the event that showed it fi
 
 Used memories the new build loses:
 
-| Event | Memory | Sessions |
-|---|---|---|
-| SessionStart | \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 2 |
-| SessionStart | \`01JBBBBBBBBBBBBBBBBBBBBBBB\` | 1 |
-| PreToolUse | \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | 1 |
+| Event | Memory | Sessions | Muted |
+|---|---|---|---|
+| SessionStart | \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 2 | yes (4) |
+| SessionStart | \`01JBBBBBBBBBBBBBBBBBBBBBBB\` | 1 | no |
+| PreToolUse | \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | 1 | yes (3) |
+
+Muted says whether the new build muted a trigger of that memory in the window, and how often.
 
 A line that only one build shows counts under the event that showed it. Its verdict is the one the memory got in that session.
 
@@ -355,6 +382,25 @@ A line that only one build shows counts under the event that showed it. Its verd
 | Start coverage | Old | New |
 |---|---|---|
 | User rules never shown at a session start | 44 of 68 | 41 of 68 |
+
+| Muted triggers | Event | Sessions judged | Sessions used |
+|---|---|---|---|
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | PreToolUse | 10 | 1 |
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | PreToolUse | 12 | 0 |
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | PreToolUse | 12 | 1 |
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | PostToolUseFailure | 11 | 0 |
+| \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | PreToolUse | 10 | 0 |
+
+| Trigger check | New build |
+|---|---|
+| Stored anchors above 5 of 100 tool calls | 7 in 5 active memories, 1000 tool calls recorded |
+
+| Rows kept by the schema change | Rows | Old columns unchanged |
+|---|---|---|
+| memories | 731 | yes |
+| verdicts | 4102 | yes |
+| injections | 9120 | no |
+| recall events | 1205 | yes |
 
 ## Labelled moments
 
@@ -471,9 +517,39 @@ describe("renderReport", () => {
     expect(text).toContain("| SessionStart | 0 | 0 | 0 | none judged | none judged |");
   });
 
+  it("says so when the new build mutes nothing by design", () => {
+    const text = renderReport({ ...FULL, triggers: undefined });
+
+    expect(text).toContain(`| \`${THIRD_ID}\` | 1 | not measured |`);
+    expect(text).toContain("Muted triggers: not measured, the new build mutes nothing.");
+    expect(text).toContain(
+      "| Stored anchors above 5 of 100 tool calls | not measured, the new build counts none |",
+    );
+  });
+
+  it("says so when no trigger is muted at the end", () => {
+    const text = renderReport({ ...FULL, triggers: { ...FULL_TRIGGERS, muted: [] } });
+
+    expect(text).toContain("Muted triggers at the end of the window: none.");
+  });
+
+  it.each([
+    { calls: 999, value: "not measured, fewer than 1000 tool calls recorded" },
+    { calls: 1000, value: "7 in 5 active memories, 1000 tool calls recorded" },
+  ])("judges anchors at $calls calls as the plugin does", ({ calls, value }) => {
+    const broad = { ...FULL_TRIGGERS.broad, calls };
+    const everyCall = { calls, matches: new Map([["git", calls]]) };
+
+    const text = renderReport({ ...FULL, triggers: { ...FULL_TRIGGERS, broad } });
+
+    expect(text).toContain(`| Stored anchors above 5 of 100 tool calls | ${value} |`);
+    expect(broadAnchorFaults(["git"], everyCall)).toHaveLength(value.startsWith("not") ? 0 : 1);
+  });
+
   it("does not depend on the order of its input", () => {
     const shuffled: ReportInput = {
       ...FULL,
+      triggers: { ...FULL_TRIGGERS, muted: FULL_TRIGGERS.muted.toReversed() },
       sessions: {
         ...FULL.sessions,
         skipped: {

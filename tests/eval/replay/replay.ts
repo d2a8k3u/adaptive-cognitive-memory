@@ -45,6 +45,7 @@ import {
   runPass,
 } from "./run";
 import { collectEvents, readTranscriptRows, selectSessions, sessionCoverage } from "./transcripts";
+import { readTriggers, rowsKept, type TriggerSummary } from "./triggers";
 
 interface Build {
   readonly name: string;
@@ -79,13 +80,16 @@ interface Past {
   readonly unknownToStore: number;
 }
 
-type SharedPassInput = Omit<PassInput, "engine" | "distDir" | "mode" | "beforeEvent">;
+type VaryingPassInput = Pick<PassInput, "mode" | "beforeEvent" | "afterPass">;
+
+type SharedPassInput = Omit<PassInput, "engine" | "distDir" | keyof VaryingPassInput>;
 
 interface Passes {
   readonly oldRecorded: PassResult;
   readonly oldFree: PassResult;
   readonly newFree: PassResult;
   readonly searched: ReadonlyMap<string, readonly string[]>;
+  readonly triggers: TriggerSummary | undefined;
 }
 
 interface Results {
@@ -304,24 +308,31 @@ async function runPasses(
   drawsSheet: boolean,
   log: Log,
 ): Promise<Passes> {
-  const passOf = async (
-    name: string,
-    { engine, distDir }: Arm,
-    varying: Pick<PassInput, "mode" | "beforeEvent">,
-  ) => {
+  const passOf = async (name: string, { engine, distDir }: Arm, varying: VaryingPassInput) => {
     const result = await runPass({ ...shared, engine, distDir, ...varying });
     log(`${name}: ${passText(result)}`);
     return result;
   };
   const searched = new Map<string, readonly string[]>();
+  let triggers: TriggerSummary | undefined;
   return {
     oldRecorded: await passOf("old build on the recorded context", oldArm, { mode: "recorded" }),
     oldFree: await passOf("old build", oldArm, {
       mode: "free",
       ...(drawsSheet ? { beforeEvent: searchBeforeEvent(oldArm, shared.events, searched) } : {}),
     }),
-    newFree: await passOf("new build", newArm, { mode: "free" }),
+    newFree: await passOf("new build", newArm, {
+      mode: "free",
+      ...(newArm.engine.writers.settleTriggers === undefined
+        ? {}
+        : {
+            afterPass: ({ db }) => {
+              triggers = readTriggers(db);
+            },
+          }),
+    }),
     searched,
+    triggers,
   };
 }
 
@@ -345,7 +356,7 @@ async function replay(
     oldArm.engine.projectIdOf(projectDir);
   }
   log(`replaying ${events.length} events`);
-  const { oldRecorded, oldFree, newFree, searched } = await runPasses(
+  const { oldRecorded, oldFree, newFree, searched, triggers } = await runPasses(
     oldArm,
     newArm,
     { storePath: config.store, workDir, history, events, replayed, from: window.from },
@@ -407,6 +418,8 @@ async function replay(
     }),
     transcripts: past.stats,
     failed: { old: oldFree.failed, new: newFree.failed },
+    triggers,
+    keptRows: rowsKept(newArm.engine, newArm.distDir, config.store, workDir),
   });
   return { report, digest, sessions: [...replayed].sort() };
 }
