@@ -699,6 +699,7 @@ describe("MCP server by store location", () => {
             type: "semantic",
             kind: "fact",
             conflict_key: "project.release_freeze",
+            questions: ["When do releases freeze?"],
           },
         })) as ToolCallResult,
       );
@@ -808,6 +809,7 @@ describe("MCP server by store location", () => {
             type: "semantic",
             kind: "fact",
             conflict_key: "project.release_freeze",
+            questions: ["When do releases freeze?"],
             resolution: { action: "ADD" },
           },
         })) as ToolCallResult,
@@ -834,6 +836,7 @@ describe("MCP server by store location", () => {
             type: "semantic",
             kind: "fact",
             conflict_key: "project.deploy_checklist",
+            questions: ["What does the deploy checklist start with?"],
             resolution: { action: "ADD" },
           },
         })) as ToolCallResult,

@@ -127,6 +127,7 @@ function storeArgs(overrides: Record<string, unknown> = {}): Record<string, unkn
     type: "procedural",
     kind: "procedure",
     conflict_key: "deploy.rollback",
+    questions: ["How is a deploy rolled back?"],
     ...overrides,
   };
 }

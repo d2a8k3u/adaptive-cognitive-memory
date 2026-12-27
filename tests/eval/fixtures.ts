@@ -218,6 +218,14 @@ function parseMemory(record: JsonRecord, path: string): FixtureMemory {
   };
 }
 
+function parseCaseMemory(value: unknown, path: string): FixtureMemory {
+  const record = requireRecord(value, path);
+  return {
+    ...parseMemory(record, path),
+    questions: requireStringArray(record, "questions", path),
+  };
+}
+
 function parseCorpus(root: JsonRecord, questions: JsonRecord): Corpus {
   const memories = records(root.memories, "corpus.memories").map((record, index) =>
     parseMemory(record, `corpus.memories[${index}]`),
@@ -323,8 +331,8 @@ function parseSupersession(record: JsonRecord, path: string): SupersessionCase {
     id: requireString(record, "id", path),
     project: requireString(record, "project", path),
     conflict_key: requireString(record, "conflict_key", path),
-    old: parseMemory(requireRecord(record.old, `${path}.old`), `${path}.old`),
-    new: parseMemory(requireRecord(record.new, `${path}.new`), `${path}.new`),
+    old: parseCaseMemory(record.old, `${path}.old`),
+    new: parseCaseMemory(record.new, `${path}.new`),
     probe: parseProbe(record.probe, `${path}.probe`),
     current_value: requireString(record, "current_value", path),
   };
@@ -334,7 +342,7 @@ function parseSide(value: unknown, path: string): ContradictionSide {
   const record = requireRecord(value, path);
   return {
     project: requireString(record, "project", path),
-    memory: parseMemory(requireRecord(record.memory, `${path}.memory`), `${path}.memory`),
+    memory: parseCaseMemory(record.memory, `${path}.memory`),
   };
 }
 
@@ -673,6 +681,16 @@ function sideMemoryProblems(
   return problems;
 }
 
+function caseQuestionProblems(memory: FixtureMemory, probePrompts: readonly string[]): string[] {
+  if (memory.questions.length === 0) {
+    return [`${memory.id}: carries no recall question`];
+  }
+  const probes = new Set(probePrompts.map(normalisedPrompt));
+  return memory.questions.some((question) => probes.has(normalisedPrompt(question)))
+    ? [`${memory.id}: a recall question copies a probe of its case`]
+    : [];
+}
+
 function keyCollisionProblems(section: string, projectKeys: readonly string[]): string[] {
   return duplicateProblems(section, projectKeys).map((problem) =>
     problem.replace("duplicate id", "duplicate project and conflict key"),
@@ -697,6 +715,8 @@ function supersessionProblems(fixtures: Fixtures, keys: ReadonlySet<string>): st
       ...(item.old.value_text === item.new.value_text
         ? [`${item.id}: old and new values must differ`]
         : []),
+      ...caseQuestionProblems(item.old, [item.probe.prompt]),
+      ...caseQuestionProblems(item.new, [item.probe.prompt]),
     ]),
   ];
 }
@@ -724,6 +744,12 @@ function contradictionCaseProblems(item: ContradictionCase, keys: ReadonlySet<st
     ...sides
       .filter(({ id }) => !item.probes.some((probe) => probe.expect_memory_id === id))
       .map(({ id }) => `${item.id}: no probe expects ${id}`),
+    ...sides.flatMap(({ side }) =>
+      caseQuestionProblems(
+        side.memory,
+        item.probes.map((probe) => probe.prompt),
+      ),
+    ),
   ];
 }
 

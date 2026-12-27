@@ -406,6 +406,7 @@ describe("cli export and import", () => {
         type: "semantic",
         kind: "fact",
         conflict_key: `test.round_trip_${index}`,
+        questions: [`What does round trip case ${index} check?`],
         resolution: { action: "ADD" },
         ...keys,
       });

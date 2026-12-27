@@ -12,6 +12,7 @@ import {
   conflictKeyProblem,
   KEYWORDS_MAX_CHARS,
   keywordsProblem,
+  questionsProblem,
   VALUE_TEXT_MAX_CHARS,
   valueTextProblem,
 } from "../src/authoring";
@@ -341,6 +342,7 @@ type FixtureMemoryFields = Readonly<Record<string, unknown>>;
 
 interface FixtureMemorySource {
   readonly file: string;
+  readonly questionsRequired: boolean;
   readonly memories: readonly FixtureMemoryFields[];
 }
 
@@ -357,36 +359,50 @@ function fixtureMemorySources(): FixtureMemorySource[] {
     .map((name) => join("evals", name, "seeds.json"))
     .filter((path) => existsSync(join(process.cwd(), path)));
   return [
-    { file: evalFixture("corpus.json"), memories: corpus.memories },
+    { file: evalFixture("corpus.json"), questionsRequired: false, memories: corpus.memories },
     {
       file: evalFixture("supersession.json"),
+      questionsRequired: true,
       memories: supersession.flatMap((item) => [item.old, item.new]),
     },
     {
       file: evalFixture("contradictions.json"),
+      questionsRequired: true,
       memories: contradictions.flatMap((item) => [item.a.memory, item.b.memory]),
     },
     ...seedFiles.map((file) => ({
       file,
+      questionsRequired: true,
       memories: readJson<{ memory: FixtureMemoryFields }[]>(file).map((seed) => seed.memory),
     })),
   ];
 }
 
-function storedAuthoringProblems(memory: FixtureMemoryFields): AuthoringProblem[] {
+function missingQuestionProblem(questions: unknown): AuthoringProblem | undefined {
+  return Array.isArray(questions) && questions.length > 0
+    ? undefined
+    : { field: "questions", message: "questions: a stored memory needs at least one" };
+}
+
+function storedAuthoringProblems(
+  memory: FixtureMemoryFields,
+  questionsRequired: boolean,
+): AuthoringProblem[] {
   return [
     conflictKeyProblem(memory.conflict_key),
     valueTextProblem(memory.value_text ?? ""),
     keywordsProblem(memory.keywords ?? ""),
     anchorsProblem(memory.anchors ?? []),
+    questionsProblem(memory.questions ?? []),
+    questionsRequired ? missingQuestionProblem(memory.questions) : undefined,
   ].filter((problem) => problem !== undefined);
 }
 
 describe("authoring standard", () => {
   it("every fixture memory the eval and the real-session suite store passes the authoring checks", () => {
-    const offenders = fixtureMemorySources().flatMap(({ file, memories }) =>
+    const offenders = fixtureMemorySources().flatMap(({ file, questionsRequired, memories }) =>
       memories.flatMap((memory, index) =>
-        storedAuthoringProblems(memory).map(
+        storedAuthoringProblems(memory, questionsRequired).map(
           (problem) => `${file} ${String(memory.id ?? index)}: ${problem.message}`,
         ),
       ),

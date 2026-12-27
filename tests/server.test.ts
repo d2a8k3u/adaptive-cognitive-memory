@@ -32,6 +32,7 @@ vi.mock("../src/embeddings", async (importOriginal) => {
     ...actual,
     modelCached: () => embedState.cached,
     embedPassage: () => Promise.resolve([embedState.defaultVector]),
+    embedQuestions: (texts: string[]) => Promise.resolve(texts.map(() => embedState.defaultVector)),
     embedQuery: () => Promise.resolve(embedState.defaultVector),
   };
 });
@@ -178,6 +179,7 @@ describe("server", () => {
         type: "semantic",
         kind: "fact",
         conflict_key: "project.server_transport",
+        questions: ["How do facts travel over the server wire?"],
       },
     });
     const storedValue = textOf(stored) as { id: string; action: string };
@@ -274,6 +276,7 @@ describe("server", () => {
           type: "semantic",
           kind: "fact",
           conflict_key: "project.server_defect",
+          questions: ["Which row gets malformed anchors?"],
         },
       }),
     ) as { id: string };

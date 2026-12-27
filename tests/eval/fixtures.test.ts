@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  type ContradictionCase,
   type FixtureMemory,
   type Fixtures,
   type Lang,
+  loadFixtures,
   type NegativePrompt,
   type PositivePrompt,
   parseRedaction,
@@ -10,6 +14,7 @@ import {
   promptSplit,
   referenceProblems,
   type Split,
+  type SupersessionCase,
 } from "./fixtures";
 
 function positive(
@@ -83,6 +88,52 @@ function validFixtures(): Fixtures {
     multilingualPrompts: [],
   };
 }
+
+function caseMemory(
+  id: string,
+  project: string,
+  value: string,
+  questions: readonly string[],
+): FixtureMemory {
+  return { ...memory(id, project), conflict_key: "test.shared", value_text: value, questions };
+}
+
+function supersessionCase(
+  oldQuestions: readonly string[],
+  newQuestions: readonly string[],
+): SupersessionCase {
+  return {
+    id: "sup-1",
+    project: "p1",
+    conflict_key: "test.shared",
+    old: caseMemory("sup-1-old", "p1", "before", oldQuestions),
+    new: caseMemory("sup-1-new", "p1", "after", newQuestions),
+    probe: { lang: "en", prompt: "Which value is current?" },
+    current_value: "after",
+  };
+}
+
+function contradictionCase(
+  firstQuestions: readonly string[],
+  secondQuestions: readonly string[],
+): ContradictionCase {
+  return {
+    id: "con-1",
+    conflict_key: "test.shared",
+    a: { project: "p1", memory: caseMemory("con-1-a", "p1", "left", firstQuestions) },
+    b: { project: "p2", memory: caseMemory("con-1-b", "p2", "right", secondQuestions) },
+    probes: [
+      { project: "p1", lang: "en", prompt: "What does p1 use?", expect_memory_id: "con-1-a" },
+      { project: "p2", lang: "cs", prompt: "Co používá p2?", expect_memory_id: "con-1-b" },
+    ],
+  };
+}
+
+function casesFixtures(supersession: SupersessionCase, contradiction: ContradictionCase): Fixtures {
+  return { ...validFixtures(), supersession: [supersession], contradictions: [contradiction] };
+}
+
+const OWN_QUESTION = ["Where is the shared value kept?"];
 
 describe("promptSplit", () => {
   it("puts ids ending in the confirmation marker in confirmation and every other id in calibration", () => {
@@ -195,6 +246,29 @@ describe("referenceProblems", () => {
     ]);
   });
 
+  it("reports a superseding or contradicting memory without questions", () => {
+    const fixtures = casesFixtures(
+      supersessionCase([], OWN_QUESTION),
+      contradictionCase(OWN_QUESTION, []),
+    );
+    expect(referenceProblems(fixtures)).toEqual([
+      expect.stringMatching(/^sup-1-old: .*no recall question/),
+      expect.stringMatching(/^con-1-b: .*no recall question/),
+    ]);
+  });
+
+  it("reports a question that copies the probe of its case", () => {
+    const fixtures = casesFixtures(
+      supersessionCase(OWN_QUESTION, ["  which VALUE  is current? "]),
+      contradictionCase(["Co používá P2?"], ["what does p1  use?"]),
+    );
+    expect(referenceProblems(fixtures)).toEqual([
+      expect.stringMatching(/^sup-1-new: .*copies a probe/),
+      expect.stringMatching(/^con-1-a: .*copies a probe/),
+      expect.stringMatching(/^con-1-b: .*copies a probe/),
+    ]);
+  });
+
   it("reports a memory whose conflict key the store would reject, before any store", () => {
     const base = validFixtures();
     const fixtures: Fixtures = {
@@ -209,6 +283,20 @@ describe("referenceProblems", () => {
     expect(referenceProblems(fixtures)).toEqual([
       expect.stringMatching(/^m1: conflict_key must be namespace\.topic/),
     ]);
+  });
+});
+
+describe("loadFixtures", () => {
+  it("takes corpus questions from recall-questions.json and finds no problem in the committed fixtures", () => {
+    const dir = join(process.cwd(), "tests", "fixtures", "eval");
+    const fixtures = loadFixtures(dir);
+    const recallQuestions: unknown = JSON.parse(
+      readFileSync(join(dir, "recall-questions.json"), "utf8"),
+    );
+    expect(
+      Object.fromEntries(fixtures.corpus.memories.map((item) => [item.id, item.questions])),
+    ).toEqual(recallQuestions);
+    expect(referenceProblems(fixtures)).toEqual([]);
   });
 });
 

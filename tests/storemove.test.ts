@@ -537,6 +537,7 @@ describe("moveStore survives a Claude plugin uninstall (FR-6)", () => {
           type: "semantic",
           kind: "fact",
           conflict_key: `project.${host}_note`,
+          questions: [`Which note did the ${host}-shaped server store?`],
           resolution: { action: "ADD" },
         });
         expect(stored).toMatchObject({ action: "created" });

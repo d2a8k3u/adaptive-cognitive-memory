@@ -10,7 +10,8 @@
       "cardinality": "single",
       "value_text": "uv run pytest -q",
       "keywords": "pytest tests uv virtualenv",
-      "anchors": ["pytest"]
+      "anchors": ["pytest"],
+      "questions": ["Which command runs the Python tests from the project root?"]
     }
   }
 ]
