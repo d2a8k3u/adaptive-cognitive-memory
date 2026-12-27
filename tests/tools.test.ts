@@ -1157,7 +1157,7 @@ describe("tools", () => {
               keywordSignal: false,
               now: new Date().toISOString(),
             })
-              .filter((candidate) => candidate.anchorHit)
+              .filter((candidate) => candidate.match !== undefined)
               .map((candidate) => candidate.id);
       };
       expect({

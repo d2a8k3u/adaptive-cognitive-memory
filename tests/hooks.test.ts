@@ -799,6 +799,43 @@ describe("hooks pre-tool-use", () => {
     expect(context).not.toContain("BODY-MARKER");
     expect(estimateTokens(context)).toBeLessThanOrEqual(300);
   });
+
+  it("shows the closest of two matches when the budget holds one", async () => {
+    const { env, config } = freshEnv({ CLAUDE_PLUGIN_OPTION_PRETOOL_BUDGET_TOKENS: "100" });
+    const olderOnExtension = "01J8GZSQHOOKCLOSEST000OLDER";
+    const newerOnPath = "01J8GZSQHOOKCLOSEST001NEWER";
+    const procedure = {
+      projectId: PROJECT_ID,
+      scope: "project",
+      type: "procedural",
+      kind: "procedure",
+      title: "component rule",
+      abstract:
+        "run the component checks from the repository root before the edit and keep the generated types in step with the props",
+      content: "body of the component rule",
+      importance: 0.5,
+    } as const;
+    await seedMemories(config, [
+      { ...procedure, id: olderOnExtension, anchors: [".vue"] },
+      { ...procedure, id: newerOnPath, anchors: ["src/a/b.vue"] },
+    ]);
+
+    const result = await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: CWD,
+        session_id: "session-closest",
+        tool_name: "Edit",
+        tool_input: { file_path: join(CWD, "src/a/b.vue") },
+      }),
+    );
+
+    const context = injectedContext(result, "PreToolUse");
+    expect([olderOnExtension, newerOnPath].filter((id) => context.includes(id))).toEqual([
+      newerOnPath,
+    ]);
+  });
 });
 
 const RECALL_GATED_SEEDS: readonly SeededMemory[] = [

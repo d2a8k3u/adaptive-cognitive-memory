@@ -1,5 +1,7 @@
+import type { AnchorMatch } from "./keys";
 import type { Epistemic, MemoryKind, MemoryScope } from "./policy";
 
+const RANK_WITHOUT_MATCH = Number.MAX_SAFE_INTEGER;
 export const NEIGHBOURHOOD_SIZE = 10;
 export const RELEVANCE_FEATURES = [
   "cosine",
@@ -40,7 +42,7 @@ export interface PromptContext {
 }
 
 export interface ToolCandidate extends RecalledMemory {
-  readonly anchorHit: boolean;
+  readonly match: AnchorMatch | undefined;
   readonly keyHit: boolean;
 }
 
@@ -142,12 +144,16 @@ export function selectPromptMemories(
 export function passesToolGate(candidate: ToolCandidate, gate: ToolGate): boolean {
   return (
     gate.kinds.includes(candidate.kind) &&
-    (candidate.anchorHit || (gate.keywordSignal && candidate.keyHit))
+    (candidate.match !== undefined || (gate.keywordSignal && candidate.keyHit))
   );
 }
 
-function byAnchorThenId(a: ToolCandidate, b: ToolCandidate): number {
-  return Number(b.anchorHit) - Number(a.anchorHit) || byId(a, b);
+function rankOf(candidate: ToolCandidate): number {
+  return candidate.match?.rank ?? RANK_WITHOUT_MATCH;
+}
+
+function byRankThenId(a: ToolCandidate, b: ToolCandidate): number {
+  return rankOf(a) - rankOf(b) || byId(a, b);
 }
 
 export function selectToolMemories(
@@ -157,5 +163,5 @@ export function selectToolMemories(
 ): ToolCandidate[] {
   return candidates
     .filter((candidate) => !alreadyInjected.has(candidate.id) && passesToolGate(candidate, gate))
-    .sort(byAnchorThenId);
+    .sort(byRankThenId);
 }

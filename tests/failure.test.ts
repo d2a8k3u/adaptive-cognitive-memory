@@ -168,9 +168,9 @@ describe("failureLookup", () => {
     {
       source: "both, terms first and a shared anchor once",
       terms: ["ENOENT", "check.sh"],
-      commandAnchors: ["check.sh", "npm test"],
+      commandAnchors: ["check.sh", "npm run build", "npm run"],
       lookup: {
-        anchors: ["ENOENT", "check.sh", "npm test"],
+        anchors: ["ENOENT", "check.sh", "npm run build", "npm run"],
         tokens: ["enoent", "check", "sh"],
       },
     },

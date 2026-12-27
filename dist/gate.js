@@ -7,6 +7,7 @@ exports.relevanceScore = relevanceScore;
 exports.selectPromptMemories = selectPromptMemories;
 exports.passesToolGate = passesToolGate;
 exports.selectToolMemories = selectToolMemories;
+const RANK_WITHOUT_MATCH = Number.MAX_SAFE_INTEGER;
 exports.NEIGHBOURHOOD_SIZE = 10;
 exports.RELEVANCE_FEATURES = [
     "cosine",
@@ -76,13 +77,16 @@ function selectPromptMemories(candidates, gate, context, alreadyInjected) {
 }
 function passesToolGate(candidate, gate) {
     return (gate.kinds.includes(candidate.kind) &&
-        (candidate.anchorHit || (gate.keywordSignal && candidate.keyHit)));
+        (candidate.match !== undefined || (gate.keywordSignal && candidate.keyHit)));
 }
-function byAnchorThenId(a, b) {
-    return Number(b.anchorHit) - Number(a.anchorHit) || byId(a, b);
+function rankOf(candidate) {
+    return candidate.match?.rank ?? RANK_WITHOUT_MATCH;
+}
+function byRankThenId(a, b) {
+    return rankOf(a) - rankOf(b) || byId(a, b);
 }
 function selectToolMemories(candidates, gate, alreadyInjected) {
     return candidates
         .filter((candidate) => !alreadyInjected.has(candidate.id) && passesToolGate(candidate, gate))
-        .sort(byAnchorThenId);
+        .sort(byRankThenId);
 }

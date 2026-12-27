@@ -28,6 +28,7 @@ const KNN_LIMIT = 10;
 const QUESTION_KNN_LIMIT = 40;
 const FTS_HYBRID_LIMIT = 10;
 const FTS_CANDIDATE_LIMIT = 20;
+const NO_MUTED_ANCHORS = new Set();
 const RECALL_STATES = ["active"];
 const STILL_VALID_MEMORY = "(m.invalid_at IS NULL OR m.invalid_at > ?)";
 const RECALLABLE_MEMORY = `m.state = 'active' AND ${STILL_VALID_MEMORY}`;
@@ -169,7 +170,6 @@ async function promptCandidates(source, request) {
     return { candidates, neighbourhood: [...cosines.values()], degraded };
 }
 function toolCandidates(db, request) {
-    const lookup = new Set(request.lookup.anchors);
     const tokens = new Set(request.lookup.tokens);
     const anchored = anchoredIds(db, request);
     const keyed = request.keywordSignal ? keywordIds(db, request) : [];
@@ -177,7 +177,7 @@ function toolCandidates(db, request) {
         const keys = memoryKeys(memory);
         return {
             ...recalledMemory(memory),
-            anchorHit: (0, keys_1.anchorHit)(keys.anchors, lookup),
+            match: (0, keys_1.closestMatch)(keys.anchors, request.lookup.anchors, NO_MUTED_ANCHORS),
             keyHit: (0, keys_1.keyHit)(tokens, keys),
         };
     });

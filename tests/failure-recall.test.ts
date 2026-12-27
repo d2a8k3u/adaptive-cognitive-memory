@@ -706,6 +706,21 @@ describe("PostToolUseFailure recall", () => {
     ).toEqual(["node server.js"]);
   });
 
+  it("records the failure of a command named like an object property", async () => {
+    const env = freshEnv();
+
+    const result = await failure(env, {
+      sessionId: "object-property-session",
+      command: "constructor foo",
+      error: "Exit code 127",
+    });
+
+    expect(result).toEqual(ABSTAINED);
+    expect(
+      withDb(env, (db) => db.prepare("SELECT head FROM command_failures").pluck().all()),
+    ).toEqual(["constructor foo"]);
+  });
+
   it("session start drops failure claims older than 30 days", async () => {
     const env = freshEnv();
     const recent = new Date().toISOString();

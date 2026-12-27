@@ -5,7 +5,7 @@ import { VISIBLE_TO_PROJECT } from "./db/visibility";
 import { DeadlineExceededError, embedQuery, modelCached, withDeadline } from "./embeddings";
 import type { PromptCandidate, RecalledMemory, ToolCandidate } from "./gate";
 import { minLineTokens } from "./inject";
-import { anchorHit, keyHit, type MemoryKeys, parseStoredList, type ToolLookup } from "./keys";
+import { closestMatch, keyHit, type MemoryKeys, parseStoredList, type ToolLookup } from "./keys";
 import {
   CONSULTABLE_STATES,
   type Epistemic,
@@ -107,6 +107,7 @@ const KNN_LIMIT = 10;
 const QUESTION_KNN_LIMIT = 40;
 const FTS_HYBRID_LIMIT = 10;
 const FTS_CANDIDATE_LIMIT = 20;
+const NO_MUTED_ANCHORS: ReadonlySet<string> = new Set();
 const RECALL_STATES: readonly MemoryState[] = ["active"];
 const STILL_VALID_MEMORY = "(m.invalid_at IS NULL OR m.invalid_at > ?)";
 const RECALLABLE_MEMORY = `m.state = 'active' AND ${STILL_VALID_MEMORY}`;
@@ -342,7 +343,6 @@ export async function promptCandidates(
 }
 
 export function toolCandidates(db: Db, request: ToolRequest): ToolCandidate[] {
-  const lookup = new Set(request.lookup.anchors);
   const tokens = new Set(request.lookup.tokens);
   const anchored = anchoredIds(db, request);
   const keyed = request.keywordSignal ? keywordIds(db, request) : [];
@@ -350,7 +350,7 @@ export function toolCandidates(db: Db, request: ToolRequest): ToolCandidate[] {
     const keys = memoryKeys(memory);
     return {
       ...recalledMemory(memory),
-      anchorHit: anchorHit(keys.anchors, lookup),
+      match: closestMatch(keys.anchors, request.lookup.anchors, NO_MUTED_ANCHORS),
       keyHit: keyHit(tokens, keys),
     };
   });

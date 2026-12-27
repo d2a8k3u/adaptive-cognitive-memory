@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.MAX_HEAD_WORDS = void 0;
 exports.keyHit = keyHit;
 exports.parseStoredList = parseStoredList;
-exports.anchorHit = anchorHit;
+exports.closestMatch = closestMatch;
 exports.commandHead = commandHead;
 exports.failedCommandAnchors = failedCommandAnchors;
 exports.targetLookup = targetLookup;
@@ -28,18 +28,18 @@ const COMMAND_WRAPPERS = new Set([
     "exec",
     "command",
 ]);
-const RUNNER_SUBCOMMANDS = {
-    uv: ["run"],
-    poetry: ["run"],
-    pipenv: ["run"],
-    pdm: ["run"],
-    hatch: ["run"],
-    pipx: ["run"],
-    pnpm: ["exec", "dlx"],
-    npm: ["exec"],
-    yarn: ["dlx", "exec"],
-    bun: ["x"],
-};
+const RUNNER_SUBCOMMANDS = new Map([
+    ["uv", ["run"]],
+    ["poetry", ["run"]],
+    ["pipenv", ["run"]],
+    ["pdm", ["run"]],
+    ["hatch", ["run"]],
+    ["pipx", ["run"]],
+    ["pnpm", ["exec", "dlx"]],
+    ["npm", ["exec"]],
+    ["yarn", ["dlx", "exec"]],
+    ["bun", ["x"]],
+]);
 const NAVIGATION_COMMANDS = new Set([
     "cd",
     "pushd",
@@ -131,6 +131,7 @@ const CONTAINER_EXEC_OPTIONS_WITH_VALUE = new Set([
     "--detach-keys",
     "--index",
 ]);
+const PATH_ANCHOR_CLASSES_CLOSEST_FIRST = ["paths", "names", "directories", "extensions"];
 const CONTAINER_TOOLS = [
     { words: ["docker", "compose"], optionsWithValue: COMPOSE_OPTIONS_WITH_VALUE },
     { words: ["docker-compose"], optionsWithValue: COMPOSE_OPTIONS_WITH_VALUE },
@@ -163,8 +164,10 @@ function parseStoredList(memoryId, field, stored) {
     }
     return parsed;
 }
-function anchorHit(anchors, lookup) {
-    return anchors.some((anchor) => lookup.has(anchor));
+function closestMatch(stored, lookup, muted) {
+    const rank = lookup.findIndex((anchor) => stored.includes(anchor) && !muted.has(anchor));
+    const anchor = lookup[rank];
+    return anchor === undefined ? undefined : { anchor, rank };
 }
 function shellOperator(chars, index, word) {
     const char = chars[index];
@@ -351,7 +354,7 @@ function commandForms(segment) {
     if (command === undefined) {
         return [];
     }
-    const runsAnotherCommand = subcommand !== undefined && (RUNNER_SUBCOMMANDS[command] ?? []).includes(subcommand);
+    const runsAnotherCommand = subcommand !== undefined && (RUNNER_SUBCOMMANDS.get(command) ?? []).includes(subcommand);
     return runsAnotherCommand
         ? [...headForms(words), ...commandForms(words.slice(2))]
         : headForms(words);
@@ -359,8 +362,8 @@ function commandForms(segment) {
 function joinedWords(words) {
     return words.join(" ");
 }
-function commandHeads(segment) {
-    return commandForms(segment).map(joinedWords);
+function longestFirst(forms) {
+    return [...forms].sort((a, b) => b.length - a.length);
 }
 function pathArgument(word, projectDir) {
     if (word.startsWith(FLAG_MARK) || !word.includes(DIRECTORY_SEPARATOR) || URL_SCHEME.test(word)) {
@@ -445,17 +448,17 @@ function bashLookup(command, projectDir) {
     const commands = expandedCommands(command, 0)
         .filter((segment) => segment.length > 0)
         .slice(0, MAX_COMMAND_SEGMENTS);
-    const heads = commands.flatMap(commandHeads);
+    const forms = commands.flatMap(commandForms);
     const anchors = [
         ...new Set([
-            ...heads,
             ...commands.flatMap((segment) => pathArgumentAnchors(segment, projectDir)),
+            ...longestFirst(forms).map(joinedWords),
         ]),
     ];
     if (anchors.length === 0) {
         return undefined;
     }
-    return { anchors, tokens: (0, prompt_1.distinctWords)(heads.join(" ")) };
+    return { anchors, tokens: (0, prompt_1.distinctWords)(forms.map(joinedWords).join(" ")) };
 }
 function projectRelativePath(filePath, projectDir) {
     const path = (0, node_path_1.relative)(projectDir, (0, node_path_1.resolve)(projectDir, filePath));
@@ -466,7 +469,9 @@ function projectRelativePath(filePath, projectDir) {
 }
 function directoryPrefixes(path) {
     const directories = path.split(DIRECTORY_SEPARATOR).slice(0, -1);
-    return directories.map((_, index) => `${directories.slice(0, index + 1).join(DIRECTORY_SEPARATOR)}/`);
+    return directories
+        .map((_, index) => `${directories.slice(0, index + 1).join(DIRECTORY_SEPARATOR)}/`)
+        .reverse();
 }
 function extensionSuffixes(name) {
     return [...name].flatMap((char, index) => (char === EXTENSION_MARK ? [name.slice(index)] : []));
@@ -477,9 +482,11 @@ function pathLookup(filePath, projectDir) {
     }
     const name = (0, node_path_1.basename)(filePath);
     const path = projectRelativePath(filePath, projectDir);
-    const located = path === undefined ? [] : [path, ...directoryPrefixes(path)];
     return {
-        anchors: [...new Set([...located, name, ...extensionSuffixes(name)])],
+        paths: path === undefined ? [] : [path],
+        names: [name],
+        directories: path === undefined ? [] : directoryPrefixes(path),
+        extensions: extensionSuffixes(name),
         tokens: (0, prompt_1.distinctWords)(path ?? name),
     };
 }
@@ -522,7 +529,7 @@ function failedCommandAnchors(toolInput) {
     if (words.length <= 1) {
         return words;
     }
-    return commandForms(words)
+    return longestFirst(commandForms(words))
         .filter((form) => form.length > 1)
         .map(joinedWords);
 }
@@ -533,8 +540,9 @@ function filesLookup(tool, paths, projectDir) {
     if (lookups.length === 0) {
         return undefined;
     }
+    const pathAnchors = PATH_ANCHOR_CLASSES_CLOSEST_FIRST.flatMap((anchorClass) => lookups.flatMap((lookup) => lookup[anchorClass]));
     return {
-        anchors: [...new Set([tool, ...lookups.flatMap((lookup) => lookup.anchors)])],
+        anchors: [...new Set([...pathAnchors, tool])],
         tokens: [...new Set(lookups.flatMap((lookup) => lookup.tokens))],
     };
 }
