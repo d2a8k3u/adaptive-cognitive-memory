@@ -188,7 +188,7 @@ export function loadEngine(distDir: string, locations: LocationCache): Engine {
     refreshImportance: armFunction("db/lifecycle.js", "refreshImportance"),
     setVecState: armFunction("db/transitions.js", "setVecState"),
     settleTriggers: existsSync(join(distDir, TRIGGERS_FILE))
-      ? armFunction(TRIGGERS_FILE, "settleTriggers")
+      ? armFunction<typeof settleTriggers>(TRIGGERS_FILE, "settleTriggers")
       : undefined,
   };
   const lookups = cachedLookups(
