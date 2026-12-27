@@ -99,6 +99,7 @@ export interface LabelScore {
   readonly neededMissing: number;
   readonly somethingMissing: number;
   readonly eventGone: number;
+  readonly missedKeys: readonly string[];
 }
 
 export type ArmSource =

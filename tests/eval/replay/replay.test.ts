@@ -293,7 +293,12 @@ describe("replay run", () => {
   });
 
   it("loses nothing when both arms are the same build", async () => {
-    const run = fixture();
+    const run = fixture((store, projectId) => {
+      const seeded = seedStore(store, projectId);
+      const userRule = addMemory(store, { projectId, kind: "constraint" });
+      store.db.prepare("UPDATE memories SET scope = 'user' WHERE id = ?").run(userRule);
+      return seeded;
+    });
 
     await replayed(run);
 
@@ -309,6 +314,15 @@ describe("replay run", () => {
       notApplicableKept: ["1", "0", "0", "0"],
       notApplicableGone: ["0", "0", "0", "0"],
     });
+    const oneBuildOnly = report
+      .split("\n")
+      .filter((line) => /, only in the \w+ build \|/.test(line));
+    expect(oneBuildOnly).toHaveLength(8);
+    expect(oneBuildOnly.filter((line) => !line.endsWith("| 0 | 0 | 0 | 0 |"))).toEqual([]);
+    expect(cells(report, "User rules never shown at a session start")).toEqual([
+      "0 of 1",
+      "0 of 1",
+    ]);
   });
 
   it("matches recorded lines on the recorded context, not on what the replay showed before", async () => {
@@ -335,6 +349,15 @@ describe("replay run", () => {
     const withMarker = files.filter((name) => output(run, name).includes(MARKER));
     expect(files).toEqual(["labels-draw.json", "labels.md", "manifest.json", "report.md"]);
     expect(withMarker).toEqual(["labels.md"]);
+    const report = output(run, "report.md");
+    for (const table of [
+      "Lines by their own event",
+      "Events with a line",
+      "Start coverage",
+      "Paired",
+    ]) {
+      expect(report).toContain(`\n| ${table} |`);
+    }
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.join("\n")).not.toContain(MARKER);
     expect(files.map((name) => statSync(join(run.outputDir, name)).mode & 0o777)).toEqual(

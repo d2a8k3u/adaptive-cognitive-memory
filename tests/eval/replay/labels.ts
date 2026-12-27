@@ -28,6 +28,7 @@ const MOMENTS_PER_TYPE: Readonly<Record<RecallEventName, number>> = {
   PostToolUseFailure: 6,
   SessionStart: 6,
 };
+export const CHANGED_MOMENTS_MIN = 6;
 const LOOKED_AT_PER_MOMENT = 3;
 const CANDIDATES_PER_SOURCE = 4;
 const BEFORE_ANY_START = "";
@@ -345,17 +346,30 @@ export function scoreLabels(
         .map(({ memoryId }) => memoryId),
     );
     const shown = needed.filter((id) => present.has(id)).length;
-    return [{ shown, missing: needed.length - shown, somethingMissing }];
+    return [{ key, shown, missing: needed.length - shown, somethingMissing }];
   });
-  const missed = judged.filter(({ missing }) => missing > 0).length;
+  const missedKeys = judged.filter(({ missing }) => missing > 0).map(({ key }) => key);
   return {
     judged: judged.length,
-    missed,
-    interval: judged.length === 0 ? undefined : wilsonInterval(missed, judged.length),
+    missed: missedKeys.length,
+    interval: judged.length === 0 ? undefined : wilsonInterval(missedKeys.length, judged.length),
     neededShown: judged.reduce((sum, { shown }) => sum + shown, 0),
     neededMissing: judged.reduce((sum, { missing }) => sum + missing, 0),
     somethingMissing: judged.filter(({ somethingMissing }) => somethingMissing).length,
     eventGone: labels.length - judged.length,
+    missedKeys,
+  };
+}
+
+export function changedMoments(
+  old: LabelScore,
+  fresh: LabelScore,
+): { readonly onlyOld: number; readonly onlyNew: number } {
+  const missedByOld = new Set(old.missedKeys);
+  const missedByNew = new Set(fresh.missedKeys);
+  return {
+    onlyOld: old.missedKeys.filter((key) => !missedByNew.has(key)).length,
+    onlyNew: fresh.missedKeys.filter((key) => !missedByOld.has(key)).length,
   };
 }
 

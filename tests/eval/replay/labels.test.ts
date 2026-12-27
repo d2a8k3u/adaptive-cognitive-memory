@@ -7,6 +7,7 @@ import type { RecallEventName } from "../../../src/db/events";
 import type { HostInput } from "../../../src/hosts/request";
 import { wilsonInterval } from "../metrics";
 import {
+  changedMoments,
   drawMoments,
   type Label,
   type LabelDraw,
@@ -568,7 +569,41 @@ describe("scoreLabels", () => {
       neededMissing: 1,
       somethingMissing: 1,
       eventGone: 0,
+      missedKeys: [CALL_KEY],
     });
+  });
+
+  it("names the missed moments", () => {
+    const labels = [
+      label("next-start", [memoryId(2)]),
+      label("gone", [memoryId(2)]),
+      label(CALL_KEY, [memoryId(1)]),
+      label(START_KEY, [memoryId(2)]),
+    ];
+
+    const score = scoreLabels(labels, events, [line(memoryId(1))]);
+
+    expect(score.missedKeys).toEqual(["next-start", START_KEY]);
+  });
+
+  it("pairs moments missed by one build only", () => {
+    const labels = [
+      label("next-start", [memoryId(3)]),
+      label(CALL_KEY, [memoryId(1)]),
+      label(START_KEY, [memoryId(2)]),
+      label("old-start", [memoryId(1)]),
+    ];
+    const old = scoreLabels(labels, events, [line(memoryId(2))]);
+    const fresh = scoreLabels(labels, events, [
+      line(memoryId(1)),
+      line(memoryId(1), {
+        key: "old-start",
+        at: "2026-12-14T07:00:00.000Z",
+        contextStart: "2026-12-14T07:00:00.000Z",
+      }),
+    ]);
+
+    expect(changedMoments(old, fresh)).toEqual({ onlyOld: 2, onlyNew: 1 });
   });
 
   it("counts a label whose event is gone and does not judge it", () => {
@@ -580,6 +615,7 @@ describe("scoreLabels", () => {
       neededMissing: 0,
       somethingMissing: 0,
       eventGone: 1,
+      missedKeys: [],
     });
   });
 });

@@ -4,7 +4,9 @@ import type { FeedbackVerdict } from "../../../src/lifecycle";
 import {
   comparePasses,
   type EventComparison,
+  type LineVerdicts,
   matchRecorded,
+  neverShownAtStart,
   type PairBucket,
   type PairVerdict,
 } from "./compare";
@@ -28,6 +30,8 @@ const EMPTY_BUCKETS: Record<PairBucket, number> = {
   newJudged: 0,
   newUnjudged: 0,
 };
+const NO_VERDICTS: LineVerdicts = { used: 0, notApplicable: 0, wrong: 0, unjudged: 0 };
+const NO_SUBAGENTS: ReadonlySet<string> = new Set();
 
 function line(fields: Partial<ArmLine> = {}): ArmLine {
   return {
@@ -96,6 +100,7 @@ describe("comparePasses", () => {
         shownBy === "new only" ? [] : [shown],
         shownBy === "old only" ? [] : [shown],
         verdict === "no verdict" ? [] : [verdictOn(shown, verdict)],
+        NO_SUBAGENTS,
       ),
       "PreToolUse",
     );
@@ -112,6 +117,7 @@ describe("comparePasses", () => {
       ],
       [line()],
       [],
+      NO_SUBAGENTS,
     );
 
     expect(under(comparisons, "PreToolUse")).toMatchObject({
@@ -131,7 +137,12 @@ describe("comparePasses", () => {
       event: "UserPromptSubmit",
       at: "2026-12-12T10:05:00.000Z",
     });
-    const comparisons = comparePasses([prompt, line()], [prompt], [verdictOn(prompt, "used")]);
+    const comparisons = comparePasses(
+      [prompt, line()],
+      [prompt],
+      [verdictOn(prompt, "used")],
+      NO_SUBAGENTS,
+    );
 
     expect(under(comparisons, "PreToolUse")).toMatchObject({
       ...EMPTY_BUCKETS,
@@ -144,7 +155,7 @@ describe("comparePasses", () => {
   it("counts a pair as moved when another event of the same type shows it first", () => {
     const later = line({ key: "tool-2", at: "2026-12-12T10:05:00.000Z" });
 
-    expect(under(comparePasses([line()], [later], []), "PreToolUse")).toMatchObject({
+    expect(under(comparePasses([line()], [later], [], NO_SUBAGENTS), "PreToolUse")).toMatchObject({
       ...EMPTY_BUCKETS,
       unjudgedKept: 1,
       moved: 1,
@@ -155,7 +166,9 @@ describe("comparePasses", () => {
     const shown = line();
     const verdicts = [verdictOn(shown, "not_applicable"), verdictOn(shown, "used")];
 
-    expect(under(comparePasses([shown], [shown], verdicts), "PreToolUse")).toMatchObject({
+    expect(
+      under(comparePasses([shown], [shown], verdicts, NO_SUBAGENTS), "PreToolUse"),
+    ).toMatchObject({
       ...EMPTY_BUCKETS,
       usedKept: 1,
     });
@@ -169,6 +182,7 @@ describe("comparePasses", () => {
         [...lost, lostNoise],
         [],
         [...lost.map((shown) => verdictOn(shown, "used")), verdictOn(lostNoise, "not_applicable")],
+        NO_SUBAGENTS,
       ),
       "PreToolUse",
     );
@@ -178,6 +192,98 @@ describe("comparePasses", () => {
       { memoryId: SECOND_ID, sessions: 1 },
     ]);
     expect(comparison.usedLost).toBe(3);
+  });
+
+  it("counts a line only one build shows under its own event and verdict", () => {
+    const atStart = line({ key: "start-1", event: "SessionStart" });
+    const atPrompt = line({
+      key: "prompt-1",
+      event: "UserPromptSubmit",
+      at: "2026-12-12T10:05:00.000Z",
+    });
+    const wrong = { ...atPrompt, memoryId: SECOND_ID };
+    const noise = { ...atPrompt, memoryId: THIRD_ID };
+    const unjudged = { ...atPrompt, memoryId: "01JDDDDDDDDDDDDDDDDDDDDDDD" };
+    const onlyOld = line({ key: "tool-1", memoryId: THIRD_ID });
+
+    const comparisons = comparePasses(
+      [atStart, onlyOld],
+      [atStart, atPrompt, wrong, noise, unjudged],
+      [verdictOn(atPrompt, "used"), verdictOn(wrong, "wrong"), verdictOn(noise, "not_applicable")],
+      NO_SUBAGENTS,
+    );
+
+    expect(under(comparisons, "UserPromptSubmit")).toMatchObject({
+      added: { used: 1, notApplicable: 1, wrong: 1, unjudged: 1 },
+      removed: NO_VERDICTS,
+    });
+    expect(under(comparisons, "PreToolUse")).toMatchObject({
+      added: NO_VERDICTS,
+      removed: { ...NO_VERDICTS, notApplicable: 1 },
+    });
+    expect(under(comparisons, "SessionStart")).toMatchObject({
+      ...EMPTY_BUCKETS,
+      usedKept: 1,
+      added: NO_VERDICTS,
+      removed: NO_VERDICTS,
+    });
+  });
+
+  it("counts events with a line, not lines", () => {
+    const comparisons = comparePasses(
+      [line(), line({ memoryId: SECOND_ID })],
+      [line(), line({ key: "tool-2" })],
+      [],
+      NO_SUBAGENTS,
+    );
+
+    expect(under(comparisons, "PreToolUse")).toMatchObject({
+      old: { lines: 2, events: 1 },
+      new: { lines: 2, events: 2 },
+    });
+  });
+
+  it("counts repeats shown to a subagent", () => {
+    const shown = [
+      line(),
+      line({ key: "tool-2", at: "2026-12-12T10:01:00.000Z" }),
+      line({ key: "subagent-1", at: "2026-12-12T10:02:00.000Z" }),
+      line({ key: "subagent-1", at: "2026-12-12T10:02:00.000Z", memoryId: SECOND_ID }),
+    ];
+
+    const comparisons = comparePasses(shown, [], [], new Set(["subagent-1"]));
+
+    expect(under(comparisons, "PreToolUse").old).toMatchObject({
+      repeats: 2,
+      repeatsInSubagent: 1,
+    });
+  });
+
+  it("sums the verdicts of all lines of an event", () => {
+    const kept = line();
+    const added = line({ key: "tool-2", at: "2026-12-12T10:01:00.000Z" });
+    const addedNoise = { ...added, memoryId: SECOND_ID };
+
+    const comparisons = comparePasses(
+      [kept],
+      [kept, added, addedNoise],
+      [verdictOn(kept, "used"), verdictOn(addedNoise, "not_applicable")],
+      NO_SUBAGENTS,
+    );
+
+    expect(under(comparisons, "PreToolUse")).toMatchObject({
+      old: { verdicts: { ...NO_VERDICTS, used: 1 } },
+      new: { verdicts: { ...NO_VERDICTS, used: 2, notApplicable: 1 } },
+    });
+  });
+});
+
+describe("neverShownAtStart", () => {
+  it("counts rules no session start showed", () => {
+    const lines = [line({ event: "SessionStart" }), line({ memoryId: SECOND_ID })];
+
+    expect(neverShownAtStart([FIRST_ID, SECOND_ID, THIRD_ID], lines)).toBe(2);
+    expect(neverShownAtStart([], lines)).toBe(0);
   });
 });
 

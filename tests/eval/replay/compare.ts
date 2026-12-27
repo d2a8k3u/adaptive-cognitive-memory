@@ -23,9 +23,19 @@ const PAIR_BUCKETS = [
 
 export type PairBucket = (typeof PAIR_BUCKETS)[number];
 
+export interface LineVerdicts {
+  readonly used: number;
+  readonly notApplicable: number;
+  readonly wrong: number;
+  readonly unjudged: number;
+}
+
 export interface ArmCount {
   readonly lines: number;
   readonly repeats: number;
+  readonly events: number;
+  readonly repeatsInSubagent: number;
+  readonly verdicts: LineVerdicts;
 }
 
 export interface LostMemory {
@@ -37,6 +47,8 @@ export interface EventComparison extends Readonly<Record<PairBucket, number>> {
   readonly event: RecallEventName;
   readonly old: ArmCount;
   readonly new: ArmCount;
+  readonly added: LineVerdicts;
+  readonly removed: LineVerdicts;
   readonly moved: number;
   readonly lostUsed: readonly LostMemory[];
 }
@@ -68,6 +80,8 @@ interface JudgedPair {
   readonly bucket: PairBucket;
   readonly moved: boolean;
 }
+
+type VerdictOfPair = ReadonlyMap<string, FeedbackVerdict>;
 
 type ShownBy = "both" | "old" | "new";
 
@@ -103,9 +117,8 @@ function firstLines(lines: readonly ArmLine[]): ReadonlyMap<string, ArmLine> {
 function judgedPairs(
   oldFirst: ReadonlyMap<string, ArmLine>,
   newFirst: ReadonlyMap<string, ArmLine>,
-  verdicts: readonly PairVerdict[],
+  verdictOf: VerdictOfPair,
 ): JudgedPair[] {
-  const verdictOf = new Map(verdicts.map((judged) => [pairKey(judged), judged.verdict]));
   const homeLines = new Map([...newFirst, ...oldFirst]);
   return [...homeLines].map(([pair, home]) => {
     const oldLine = oldFirst.get(pair);
@@ -126,16 +139,37 @@ function shownBy(oldLine: ArmLine | undefined, newLine: ArmLine | undefined): Sh
   return newLine === undefined ? "old" : "both";
 }
 
+function lineVerdicts(lines: readonly ArmLine[], verdictOf: VerdictOfPair): LineVerdicts {
+  const counts = { used: 0, not_applicable: 0, wrong: 0, unjudged: 0 };
+  for (const line of lines) {
+    counts[verdictOf.get(pairKey(line)) ?? "unjudged"] += 1;
+  }
+  const { not_applicable: notApplicable, ...others } = counts;
+  return { ...others, notApplicable };
+}
+
 function armCount(
-  lines: readonly ArmLine[],
+  ofEvent: readonly ArmLine[],
   first: ReadonlyMap<string, ArmLine>,
-  event: RecallEventName,
+  verdictOf: VerdictOfPair,
+  subagentEvents: ReadonlySet<string>,
 ): ArmCount {
-  const ofEvent = lines.filter((line) => line.event === event);
+  const repeats = ofEvent.filter((line) => first.get(pairKey(line)) !== line);
   return {
     lines: ofEvent.length,
-    repeats: ofEvent.filter((line) => first.get(pairKey(line)) !== line).length,
+    repeats: repeats.length,
+    events: new Set(ofEvent.map(({ key }) => key)).size,
+    repeatsInSubagent: repeats.filter(({ key }) => subagentEvents.has(key)).length,
+    verdicts: lineVerdicts(ofEvent, verdictOf),
   };
+}
+
+function shownKeys(lines: readonly ArmLine[]): ReadonlySet<string> {
+  return new Set(lines.map(({ key, memoryId }) => shownAt(key, memoryId)));
+}
+
+function linesMissingFrom(shown: ReadonlySet<string>, lines: readonly ArmLine[]): ArmLine[] {
+  return lines.filter(({ key, memoryId }) => !shown.has(shownAt(key, memoryId)));
 }
 
 function bucketCounts(pairs: readonly JudgedPair[]): Record<PairBucket, number> {
@@ -165,21 +199,36 @@ export function comparePasses(
   old: readonly ArmLine[],
   next: readonly ArmLine[],
   verdicts: readonly PairVerdict[],
+  subagentEvents: ReadonlySet<string>,
 ): EventComparison[] {
+  const verdictOf = new Map(verdicts.map((judged) => [pairKey(judged), judged.verdict]));
   const oldFirst = firstLines(old);
   const newFirst = firstLines(next);
-  const pairs = judgedPairs(oldFirst, newFirst, verdicts);
+  const oldShown = shownKeys(old);
+  const newShown = shownKeys(next);
+  const pairs = judgedPairs(oldFirst, newFirst, verdictOf);
   return RECALL_EVENT_NAMES.map((event) => {
-    const ofEvent = pairs.filter((pair) => pair.event === event);
+    const pairsOfEvent = pairs.filter((pair) => pair.event === event);
+    const oldLines = old.filter((line) => line.event === event);
+    const newLines = next.filter((line) => line.event === event);
     return {
       event,
-      old: armCount(old, oldFirst, event),
-      new: armCount(next, newFirst, event),
-      ...bucketCounts(ofEvent),
-      moved: ofEvent.filter((pair) => pair.moved).length,
-      lostUsed: lostMemories(ofEvent),
+      old: armCount(oldLines, oldFirst, verdictOf, subagentEvents),
+      new: armCount(newLines, newFirst, verdictOf, subagentEvents),
+      added: lineVerdicts(linesMissingFrom(oldShown, newLines), verdictOf),
+      removed: lineVerdicts(linesMissingFrom(newShown, oldLines), verdictOf),
+      ...bucketCounts(pairsOfEvent),
+      moved: pairsOfEvent.filter((pair) => pair.moved).length,
+      lostUsed: lostMemories(pairsOfEvent),
     };
   });
+}
+
+export function neverShownAtStart(ruleIds: readonly string[], lines: readonly ArmLine[]): number {
+  const shownAtStart = new Set(
+    lines.filter(({ event }) => event === "SessionStart").map(({ memoryId }) => memoryId),
+  );
+  return ruleIds.filter((id) => !shownAtStart.has(id)).length;
 }
 
 function shownAt(eventKey: string, memoryId: string): string {

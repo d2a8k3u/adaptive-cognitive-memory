@@ -1,11 +1,13 @@
 import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events";
 import {
   type EventComparison,
+  type LineVerdicts,
   type LostMemory,
   MATCH_PERIODS,
   type MatchRate,
   type PairBucket,
 } from "./compare";
+import { CHANGED_MOMENTS_MIN, changedMoments } from "./labels";
 import {
   type CheckpointCount,
   type FirstEventVerdicts,
@@ -44,6 +46,11 @@ export interface ReportInput {
   };
   readonly matchRates: readonly MatchRate[];
   readonly comparisons: readonly EventComparison[];
+  readonly startCoverage: {
+    readonly rules: number;
+    readonly neverShownOld: number;
+    readonly neverShownNew: number;
+  };
   readonly labels: {
     readonly moments: number;
     readonly silent: number;
@@ -81,6 +88,7 @@ const KNOWN_LIMITS = [
   "A verdict is the agent's own opinion. Used is no proof of benefit, and showing less raises the used share by itself.",
   "A line only the new build shows has no verdict of its own. A verdict on such a pair was given to a showing in the real session.",
   "Counts are comparable within this report only.",
+  "Calls saved by the newer checkpoint are not in the store copy.",
 ];
 
 export function table(header: readonly string[], rows: readonly (readonly Cell[])[]): string {
@@ -250,7 +258,75 @@ function beforeSection({ comparisons, labels, measures }: ReportInput): string[]
   ];
 }
 
-function comparisonSection({ comparisons }: ReportInput): string[] {
+function ownEventTable(ordered: readonly EventComparison[]): string {
+  const verdictCells = ({ used, notApplicable, wrong, unjudged }: LineVerdicts): Cell[] => [
+    used,
+    notApplicable,
+    wrong,
+    unjudged,
+  ];
+  return table(
+    ["Lines by their own event", "Used", "Not applicable", "Wrong", "No verdict"],
+    ordered.flatMap(({ event, added, removed }) => [
+      [`${event}, only in the new build`, ...verdictCells(added)],
+      [`${event}, only in the old build`, ...verdictCells(removed)],
+    ]),
+  );
+}
+
+function notApplicableShare({ used, notApplicable, wrong }: LineVerdicts): string {
+  const judged = used + notApplicable + wrong;
+  return judged === 0 ? "none judged" : shareOf(notApplicable, judged);
+}
+
+function eventsWithLineTable(
+  ordered: readonly EventComparison[],
+  counts: readonly EventCount[],
+): string {
+  return table(
+    [
+      "Events with a line",
+      "Replayed",
+      "Old",
+      "New",
+      "Not applicable of judged lines, old",
+      "Not applicable of judged lines, new",
+    ],
+    ordered.flatMap((row) =>
+      counts
+        .filter(({ event }) => event === row.event)
+        .map(({ replayed }) => [
+          row.event,
+          replayed,
+          row.old.events,
+          row.new.events,
+          notApplicableShare(row.old.verdicts),
+          notApplicableShare(row.new.verdicts),
+        ]),
+    ),
+  );
+}
+
+function startCoverageTable({
+  rules,
+  neverShownOld,
+  neverShownNew,
+}: ReportInput["startCoverage"]): string {
+  const neverShown = (count: number) =>
+    rules === 0 ? notMeasured("no user rule older than the window") : `${count} of ${rules}`;
+  return table(
+    ["Start coverage", "Old", "New"],
+    [
+      [
+        "User rules never shown at a session start",
+        neverShown(neverShownOld),
+        neverShown(neverShownNew),
+      ],
+    ],
+  );
+}
+
+function comparisonSection({ comparisons, events, startCoverage }: ReportInput): string[] {
   const ordered = inEventOrder(comparisons);
   const lost = ordered.flatMap(({ event, lostUsed }) =>
     inIdOrder(lostUsed).map(({ memoryId, sessions }): Cell[] => [event, code(memoryId), sessions]),
@@ -260,13 +336,23 @@ function comparisonSection({ comparisons }: ReportInput): string[] {
     "## Old build against new build",
     "A line is one memory shown at one event. A repeat is a further line of a memory already shown in the session.",
     table(
-      ["Event", "Lines, old", "Lines, new", "Repeats, old", "Repeats, new"],
+      [
+        "Event",
+        "Lines, old",
+        "Lines, new",
+        "Repeats, old",
+        "Repeats, new",
+        "Repeats in a subagent, old",
+        "Repeats in a subagent, new",
+      ],
       ordered.map((row) => [
         row.event,
         row.old.lines,
         row.new.lines,
         row.old.repeats,
         row.new.repeats,
+        row.old.repeatsInSubagent,
+        row.new.repeatsInSubagent,
       ]),
     ),
     "A pair is one memory in one session. It counts under the event that showed it first in the old build, or in the new build when the old one never showed it. Kept means both builds show it, lost or gone means only the old build does.",
@@ -277,7 +363,35 @@ function comparisonSection({ comparisons }: ReportInput): string[] {
     ...(lost.length === 0
       ? [`${lostTitle} none.`]
       : [lostTitle, table(["Event", "Memory", "Sessions"], lost)]),
+    "A line that only one build shows counts under the event that showed it. Its verdict is the one the memory got in that session.",
+    ownEventTable(ordered),
+    eventsWithLineTable(ordered, events.counts),
+    startCoverageTable(startCoverage),
   ];
+}
+
+function changeReading(old: LabelScore, fresh: LabelScore, changed: number): string {
+  if (old.judged === 0 || fresh.judged === 0) {
+    return notMeasured("no labels");
+  }
+  return changed < CHANGED_MOMENTS_MIN
+    ? `no evidence, ${changed} moments changed, at least ${CHANGED_MOMENTS_MIN} needed`
+    : `${changed} moments changed`;
+}
+
+function pairedTable({ old, new: fresh }: ReportInput["labels"]): string {
+  const { onlyOld, onlyNew } = changedMoments(old, fresh);
+  return table(
+    ["Paired", "Only the old build", "Only the new build", "Reading"],
+    [
+      [
+        "Labelled moments missed by one build only",
+        onlyOld,
+        onlyNew,
+        changeReading(old, fresh, onlyOld + onlyNew),
+      ],
+    ],
+  );
 }
 
 function labelSection({ labels }: ReportInput): string[] {
@@ -303,6 +417,7 @@ function labelSection({ labels }: ReportInput): string[] {
       ],
       [scoreRow("Old", labels.old), scoreRow("New", labels.new)],
     ),
+    pairedTable(labels),
   ];
 }
 

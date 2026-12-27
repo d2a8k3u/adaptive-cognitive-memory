@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events";
-import type { EventComparison, MatchRate } from "./compare";
+import type { ArmCount, EventComparison, LineVerdicts, MatchRate } from "./compare";
 import type { LabelScore } from "./model";
 import { type ReportInput, renderReport } from "./report";
 
@@ -16,7 +16,20 @@ const NOTHING_JUDGED: LabelScore = {
   neededMissing: 0,
   somethingMissing: 0,
   eventGone: 0,
+  missedKeys: [],
 };
+const NO_VERDICTS: LineVerdicts = { used: 0, notApplicable: 0, wrong: 0, unjudged: 0 };
+const NOTHING_SHOWN: ArmCount = {
+  lines: 0,
+  repeats: 0,
+  events: 0,
+  repeatsInSubagent: 0,
+  verdicts: NO_VERDICTS,
+};
+
+function momentKeys(first: number, count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `moment-${first + index}`);
+}
 
 function comparison(
   event: RecallEventName,
@@ -24,8 +37,10 @@ function comparison(
 ): EventComparison {
   return {
     event,
-    old: { lines: 0, repeats: 0 },
-    new: { lines: 0, repeats: 0 },
+    old: NOTHING_SHOWN,
+    new: NOTHING_SHOWN,
+    added: NO_VERDICTS,
+    removed: NO_VERDICTS,
     usedKept: 0,
     usedLost: 0,
     notApplicableKept: 0,
@@ -85,8 +100,22 @@ const FULL: ReportInput = {
   ],
   comparisons: [
     comparison("SessionStart", {
-      old: { lines: 100, repeats: 20 },
-      new: { lines: 70, repeats: 5 },
+      old: {
+        lines: 100,
+        repeats: 20,
+        events: 55,
+        repeatsInSubagent: 0,
+        verdicts: { used: 30, notApplicable: 40, wrong: 5, unjudged: 25 },
+      },
+      new: {
+        lines: 70,
+        repeats: 5,
+        events: 50,
+        repeatsInSubagent: 0,
+        verdicts: { used: 25, notApplicable: 15, wrong: 0, unjudged: 30 },
+      },
+      added: { used: 1, notApplicable: 0, wrong: 0, unjudged: 5 },
+      removed: { used: 6, notApplicable: 25, wrong: 5, unjudged: 0 },
       usedKept: 18,
       usedLost: 3,
       notApplicableKept: 12,
@@ -101,16 +130,43 @@ const FULL: ReportInput = {
       ],
     }),
     comparison("UserPromptSubmit", {
-      old: { lines: 9, repeats: 0 },
-      new: { lines: 11, repeats: 1 },
+      old: {
+        lines: 9,
+        repeats: 0,
+        events: 8,
+        repeatsInSubagent: 0,
+        verdicts: { used: 4, notApplicable: 4, wrong: 1, unjudged: 0 },
+      },
+      new: {
+        lines: 11,
+        repeats: 1,
+        events: 9,
+        repeatsInSubagent: 0,
+        verdicts: { used: 4, notApplicable: 4, wrong: 1, unjudged: 2 },
+      },
+      added: { ...NO_VERDICTS, unjudged: 2 },
       usedKept: 4,
       wrongKept: 1,
       notApplicableKept: 4,
       newUnjudged: 1,
     }),
     comparison("PreToolUse", {
-      old: { lines: 30, repeats: 3 },
-      new: { lines: 28, repeats: 2 },
+      old: {
+        lines: 30,
+        repeats: 3,
+        events: 25,
+        repeatsInSubagent: 2,
+        verdicts: { used: 12, notApplicable: 15, wrong: 0, unjudged: 3 },
+      },
+      new: {
+        lines: 28,
+        repeats: 2,
+        events: 22,
+        repeatsInSubagent: 1,
+        verdicts: { used: 16, notApplicable: 9, wrong: 0, unjudged: 3 },
+      },
+      added: { used: 5, notApplicable: 2, wrong: 0, unjudged: 3 },
+      removed: { used: 1, notApplicable: 8, wrong: 0, unjudged: 3 },
       usedKept: 10,
       usedLost: 1,
       notApplicableKept: 8,
@@ -121,6 +177,7 @@ const FULL: ReportInput = {
     }),
     comparison("PostToolUseFailure"),
   ],
+  startCoverage: { rules: 68, neverShownOld: 44, neverShownNew: 41 },
   labels: {
     moments: 36,
     silent: 9,
@@ -133,6 +190,7 @@ const FULL: ReportInput = {
       neededMissing: 15,
       somethingMissing: 3,
       eventGone: 1,
+      missedKeys: momentKeys(1, 12),
     },
     new: {
       judged: 30,
@@ -142,6 +200,7 @@ const FULL: ReportInput = {
       neededMissing: 0,
       somethingMissing: 3,
       eventGone: 1,
+      missedKeys: [],
     },
   },
   measures: {
@@ -178,6 +237,7 @@ const EMPTY: ReportInput = {
   },
   matchRates: RECALL_EVENT_NAMES.flatMap((event) => rates(event, [], [])),
   comparisons: RECALL_EVENT_NAMES.map((event) => comparison(event)),
+  startCoverage: { rules: 0, neverShownOld: 0, neverShownNew: 0 },
   labels: { ...FULL.labels, old: NOTHING_JUDGED, new: NOTHING_JUDGED },
   measures: {
     firstEvents: RECALL_EVENT_NAMES.map((event) => ({
@@ -241,12 +301,12 @@ The noisiest memories before tool calls:
 
 A line is one memory shown at one event. A repeat is a further line of a memory already shown in the session.
 
-| Event | Lines, old | Lines, new | Repeats, old | Repeats, new |
-|---|---|---|---|---|
-| SessionStart | 100 | 70 | 20 | 5 |
-| UserPromptSubmit | 9 | 11 | 0 | 1 |
-| PreToolUse | 30 | 28 | 3 | 2 |
-| PostToolUseFailure | 0 | 0 | 0 | 0 |
+| Event | Lines, old | Lines, new | Repeats, old | Repeats, new | Repeats in a subagent, old | Repeats in a subagent, new |
+|---|---|---|---|---|---|---|
+| SessionStart | 100 | 70 | 20 | 5 | 0 | 0 |
+| UserPromptSubmit | 9 | 11 | 0 | 1 | 0 | 0 |
+| PreToolUse | 30 | 28 | 3 | 2 | 2 | 1 |
+| PostToolUseFailure | 0 | 0 | 0 | 0 | 0 | 0 |
 
 A pair is one memory in one session. It counts under the event that showed it first in the old build, or in the new build when the old one never showed it. Kept means both builds show it, lost or gone means only the old build does.
 
@@ -272,6 +332,30 @@ Used memories the new build loses:
 | SessionStart | \`01JBBBBBBBBBBBBBBBBBBBBBBB\` | 1 |
 | PreToolUse | \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | 1 |
 
+A line that only one build shows counts under the event that showed it. Its verdict is the one the memory got in that session.
+
+| Lines by their own event | Used | Not applicable | Wrong | No verdict |
+|---|---|---|---|---|
+| SessionStart, only in the new build | 1 | 0 | 0 | 5 |
+| SessionStart, only in the old build | 6 | 25 | 5 | 0 |
+| UserPromptSubmit, only in the new build | 0 | 0 | 0 | 2 |
+| UserPromptSubmit, only in the old build | 0 | 0 | 0 | 0 |
+| PreToolUse, only in the new build | 5 | 2 | 0 | 3 |
+| PreToolUse, only in the old build | 1 | 8 | 0 | 3 |
+| PostToolUseFailure, only in the new build | 0 | 0 | 0 | 0 |
+| PostToolUseFailure, only in the old build | 0 | 0 | 0 | 0 |
+
+| Events with a line | Replayed | Old | New | Not applicable of judged lines, old | Not applicable of judged lines, new |
+|---|---|---|---|---|---|
+| SessionStart | 60 | 55 | 50 | 53.3% (40/75) | 37.5% (15/40) |
+| UserPromptSubmit | 300 | 8 | 9 | 44.4% (4/9) | 44.4% (4/9) |
+| PreToolUse | 9000 | 25 | 22 | 55.6% (15/27) | 36.0% (9/25) |
+| PostToolUseFailure | 80 | 0 | 0 | none judged | none judged |
+
+| Start coverage | Old | New |
+|---|---|---|
+| User rules never shown at a session start | 44 of 68 | 41 of 68 |
+
 ## Labelled moments
 
 36 moments drawn, 9 of them silent in the old build. Passed over because there was no memory to offer: SessionStart 0; UserPromptSubmit 2; PreToolUse 7; PostToolUseFailure 1.
@@ -280,6 +364,10 @@ Used memories the new build loses:
 |---|---|---|---|---|---|
 | Old | 40.0% (12/30), 95% interval 24.6 to 57.7 | 20 | 15 | 3 | 1 |
 | New | 0.0% (0/30), 95% interval 0.0 to 11.4 | 35 | 0 | 3 | 1 |
+
+| Paired | Only the old build | Only the new build | Reading |
+|---|---|---|---|
+| Labelled moments missed by one build only | 12 | 0 | 12 moments changed |
 
 ## How well the old build matches the past
 
@@ -312,6 +400,7 @@ The store keeps its recall events since 2026-12-24T14:19:32.790Z. Replayed and r
 - A verdict is the agent's own opinion. Used is no proof of benefit, and showing less raises the used share by itself.
 - A line only the new build shows has no verdict of its own. A verdict on such a pair was given to a showing in the real session.
 - Counts are comparable within this report only.
+- Calls saved by the newer checkpoint are not in the store copy.
 `;
 
 describe("renderReport", () => {
@@ -349,6 +438,37 @@ describe("renderReport", () => {
     expect(text).toContain(
       "29.7% (180/606) of the checkpoints in the store; a store or update in the same session: not measured, no checkpoint with a transcript in the window |",
     );
+  });
+
+  it("calls 5 changed moments no evidence and 6 a change", () => {
+    const pairedRow = (onlyOld: number, onlyNew: number) =>
+      renderReport({
+        ...FULL,
+        labels: {
+          ...FULL.labels,
+          old: { ...FULL.labels.old, missedKeys: momentKeys(1, onlyOld) },
+          new: { ...FULL.labels.new, missedKeys: momentKeys(20, onlyNew) },
+        },
+      })
+        .split("\n")
+        .find((row) => row.startsWith("| Labelled moments missed by one build only |"));
+
+    expect([pairedRow(3, 2), pairedRow(3, 3)]).toEqual([
+      "| Labelled moments missed by one build only | 3 | 2 | no evidence, 5 moments changed, at least 6 needed |",
+      "| Labelled moments missed by one build only | 3 | 3 | 6 moments changed |",
+    ]);
+  });
+
+  it("gives a reason where the new values are missing", () => {
+    const text = renderReport(EMPTY);
+
+    expect(text).toContain(
+      "| Labelled moments missed by one build only | 0 | 0 | not measured, no labels |",
+    );
+    expect(text).toContain(
+      "| User rules never shown at a session start | not measured, no user rule older than the window | not measured, no user rule older than the window |",
+    );
+    expect(text).toContain("| SessionStart | 0 | 0 | 0 | none judged | none judged |");
   });
 
   it("does not depend on the order of its input", () => {

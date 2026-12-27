@@ -18,12 +18,12 @@ import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events
 import { testEmbedDeadlineMs, testModelCacheDir } from "../../../vitest.config";
 import { extractEngine } from "../../baseline-engine";
 import { REPO_ROOT } from "../provenance";
-import { comparePasses, matchRecorded } from "./compare";
+import { comparePasses, matchRecorded, neverShownAtStart } from "./compare";
 import { prepareOutput, requireCachedModel } from "./config";
 import { type Engine, type LocationCache, loadEngine, newLocationCache } from "./engine";
 import { grouped, readHistory, type StoreHistory, snapshotEnd } from "./history";
 import { drawMoments, openSheet, probes, readSheet, renderSheet, scoreLabels } from "./labels";
-import { storeMeasures } from "./measures";
+import { olderUserRules, storeMeasures } from "./measures";
 import type {
   ArmSource,
   MemoryWrite,
@@ -374,6 +374,8 @@ async function replay(
     oldestRecallEvent !== undefined && oldestRecallEvent < window.from
       ? window.from
       : oldestRecallEvent;
+  const subagentEvents = new Set(events.filter(({ sidechain }) => sidechain).map(({ key }) => key));
+  const userRules = olderUserRules(db, window.from);
   const report = renderReport({
     input: { storeSha256: sha256, digest, oldArm: oldArm.name, newArm: newArm.name, window },
     sessions: {
@@ -384,7 +386,12 @@ async function replay(
     },
     events: { keptSince, counts: eventCounts(events, history, keptSince) },
     matchRates: matchRecorded(oldRecorded.lines, past.recorded, events, coverage.unknownToStore),
-    comparisons: comparePasses(oldFree.lines, newFree.lines, history.verdicts),
+    comparisons: comparePasses(oldFree.lines, newFree.lines, history.verdicts, subagentEvents),
+    startCoverage: {
+      rules: userRules.length,
+      neverShownOld: neverShownAtStart(userRules, oldFree.lines),
+      neverShownNew: neverShownAtStart(userRules, newFree.lines),
+    },
     labels: {
       moments: draw.moments.length,
       silent: draw.moments.filter(({ key }) => !shown.has(key)).length,

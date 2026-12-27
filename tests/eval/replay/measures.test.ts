@@ -6,7 +6,8 @@ import { loadConfig } from "../../../src/cfg";
 import { type Db, openDatabase } from "../../../src/db/database";
 import type { RecallEventName } from "../../../src/db/events";
 import type { FeedbackVerdict } from "../../../src/lifecycle";
-import { type MeasureInput, storeMeasures } from "./measures";
+import type { MemoryKind, MemoryScope } from "../../../src/policy";
+import { type MeasureInput, olderUserRules, storeMeasures } from "./measures";
 
 const NEW_SINCE = "2026-11-27T00:00:00.000Z";
 const JUST_BEFORE_NEW_SINCE = "2026-11-26T23:59:59.999Z";
@@ -38,6 +39,8 @@ interface MemorySeed {
   readonly questions?: string;
   readonly state?: "active" | "revoked";
   readonly createdAt?: string;
+  readonly kind?: MemoryKind;
+  readonly scope?: MemoryScope;
 }
 
 function memory(id: string, seed: MemorySeed = {}): void {
@@ -45,9 +48,11 @@ function memory(id: string, seed: MemorySeed = {}): void {
   db.prepare(
     `INSERT INTO memories (id, type, kind, scope, project_id, title, abstract, content, questions,
        state, valid_from, created_at, updated_at)
-     VALUES (?, 'semantic', 'fact', 'project', 'project', 'title', ?, 'content', ?, ?, ?, ?, ?)`,
+     VALUES (?, 'semantic', ?, ?, 'project', 'title', ?, 'content', ?, ?, ?, ?, ?)`,
   ).run(
     id,
+    seed.kind ?? "fact",
+    seed.scope ?? "project",
     seed.abstract ?? "Whole.",
     seed.questions ?? '["asked?"]',
     seed.state ?? "active",
@@ -222,5 +227,23 @@ describe("storeMeasures", () => {
     });
 
     expect(measures.checkpointsInTranscripts).toEqual({ checkpoints: 6, followed: 1 });
+  });
+});
+
+describe("olderUserRules", () => {
+  it("lists active user rules created before the window", () => {
+    const userRule = { kind: "constraint", scope: "user" } as const;
+    memory("constraint", userRule);
+    memory("preference", {
+      ...userRule,
+      kind: "preference",
+      createdAt: "2026-12-09T23:59:59.999Z",
+    });
+    memory("created at the boundary", { ...userRule, createdAt: INPUT.window.from });
+    memory("project rule", { ...userRule, scope: "project" });
+    memory("user fact", { ...userRule, kind: "fact" });
+    memory("revoked rule", { ...userRule, state: "revoked" });
+
+    expect(olderUserRules(db, INPUT.window.from)).toEqual(["constraint", "preference"]);
   });
 });

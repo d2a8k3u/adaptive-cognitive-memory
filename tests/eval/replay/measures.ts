@@ -158,6 +158,18 @@ function toolCallNoise(db: Db): NoiseCount {
   };
 }
 
+export function olderUserRules(db: Db, before: string): readonly string[] {
+  const rows = db
+    .prepare(
+      `SELECT id FROM memories
+       WHERE state = 'active' AND scope = 'user' AND kind IN ('constraint', 'preference')
+         AND created_at < ?
+       ORDER BY id`,
+    )
+    .all(before) as { id: string }[];
+  return rows.map(({ id }) => id);
+}
+
 export function storeMeasures(db: Db, input: MeasureInput): StoreMeasures {
   return {
     firstEvents: firstEventVerdicts(db),
