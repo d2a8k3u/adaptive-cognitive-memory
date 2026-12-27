@@ -141,6 +141,16 @@ describe("comparePasses", () => {
     expect(under(comparisons, "UserPromptSubmit")).toMatchObject({ ...EMPTY_BUCKETS, moved: 0 });
   });
 
+  it("counts a pair as moved when another event of the same type shows it first", () => {
+    const later = line({ key: "tool-2", at: "2026-12-12T10:05:00.000Z" });
+
+    expect(under(comparePasses([line()], [later], []), "PreToolUse")).toMatchObject({
+      ...EMPTY_BUCKETS,
+      unjudgedKept: 1,
+      moved: 1,
+    });
+  });
+
   it("takes the last verdict of a pair", () => {
     const shown = line();
     const verdicts = [verdictOn(shown, "not_applicable"), verdictOn(shown, "used")];
