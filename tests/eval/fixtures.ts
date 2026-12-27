@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { conflictKeyProblem } from "../../src/authoring";
 import { failureSignature } from "../../src/failure";
-import { commandHead } from "../../src/keys";
+import { commandHead, failedCommandAnchors } from "../../src/keys";
 import {
   type JsonRecord,
   optionalString,
@@ -41,7 +41,7 @@ export const ERROR_NEGATIVE_CATEGORIES = [
   "other_project",
   "secret",
 ] as const;
-export const ERROR_POSITIVE_CATEGORIES = ["head_not_used_up"] as const;
+export const ERROR_POSITIVE_CATEGORIES = ["command_anchored"] as const;
 const ERROR_CATEGORIES = [...ERROR_NEGATIVE_CATEGORIES, ...ERROR_POSITIVE_CATEGORIES] as const;
 
 export type Lang = (typeof LANGS)[number];
@@ -876,11 +876,14 @@ function injectsThroughAnchor(
   item: ErrorCase,
   memoriesById: ReadonlyMap<string, FixtureMemory>,
 ): boolean {
-  const terms = new Set(failureSignature(item.error).terms);
+  const showingAnchors = new Set([
+    ...failureSignature(item.error).terms,
+    ...failedCommandAnchors(item.tool_input),
+  ]);
   return (
     !item.is_interrupt &&
     item.gold.some((goldId) =>
-      (memoriesById.get(goldId)?.anchors ?? []).some((anchor) => terms.has(anchor)),
+      (memoriesById.get(goldId)?.anchors ?? []).some((anchor) => showingAnchors.has(anchor)),
     )
   );
 }
@@ -905,7 +908,7 @@ function repeatHeadProblems(
     return headUsedUp
       ? []
       : [
-          `${item.id}: repeat_head follows no case of session ${item.session} and head ${head} that injects through an anchor equal to one of its terms`,
+          `${item.id}: repeat_head follows no case of session ${item.session} and head ${head} that injects through an anchor equal to one of its terms or to its command`,
         ];
   });
 }

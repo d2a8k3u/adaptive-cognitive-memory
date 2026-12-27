@@ -3,6 +3,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   type ContradictionCase,
+  type ErrorCase,
+  errorCaseProblems,
+  errorCases,
   type FixtureMemory,
   type Fixtures,
   type Lang,
@@ -297,6 +300,44 @@ describe("loadFixtures", () => {
       Object.fromEntries(fixtures.corpus.memories.map((item) => [item.id, item.questions])),
     ).toEqual(recallQuestions);
     expect(referenceProblems(fixtures)).toEqual([]);
+  });
+});
+
+describe("errorCaseProblems", () => {
+  const failure: ErrorCase = {
+    id: "failure",
+    project: "p1",
+    session: "s1",
+    tool_input: { command: "npm run lint" },
+    error: "Exit code 1",
+    is_interrupt: false,
+    category: null,
+    gold: ["m1"],
+  };
+  const repeat: ErrorCase = { ...failure, id: "repeat", category: "repeat_head", gold: [] };
+
+  function repeatProblems(goldAnchors: readonly string[]): string[] {
+    const fixtures = validFixtures();
+    const memories = [{ ...memory("m1", "p1"), anchors: goldAnchors }];
+    return errorCaseProblems([failure, repeat], {
+      ...fixtures,
+      corpus: { ...fixtures.corpus, memories },
+    }).filter((problem) => problem.startsWith("repeat:"));
+  }
+
+  it("finds no problem in the committed failure cases", () => {
+    const dir = join(process.cwd(), "tests", "fixtures", "eval");
+    expect(errorCaseProblems(errorCases(dir), loadFixtures(dir))).toEqual([]);
+  });
+
+  it("accepts a repeat after a failure that showed the command's memory", () => {
+    expect(repeatProblems(["npm run lint"])).toEqual([]);
+  });
+
+  it("reports a repeat after a failure that showed nothing", () => {
+    expect(repeatProblems(["npm run build"])).toEqual([
+      "repeat: repeat_head follows no case of session s1 and head npm run lint that injects through an anchor equal to one of its terms or to its command",
+    ]);
   });
 });
 
