@@ -949,6 +949,28 @@ describe("tools", () => {
       ).toEqual(created);
     });
 
+    it.each([
+      {
+        field: "questions",
+        overrides: { questions: undefined },
+        message:
+          "nothing was stored: add questions (3 to 6 short prompts a user would type when this memory matters, in English and the user's language), then repeat the same call",
+      },
+      {
+        field: "abstract",
+        overrides: { content: FIRST_SENTENCE_OVER_THE_CAP },
+        message:
+          'nothing was stored: add abstract (one complete sentence of at most 200 characters in the form "When X, do Y, because Z"; the first sentence of content is longer), then repeat the same call',
+      },
+    ])(
+      "asks only for $field when nothing else is missing",
+      async ({ field, overrides, message }) => {
+        expect(await memoryStore(openDeps(), storeArgs(overrides))).toEqual({
+          error: { field, message },
+        });
+      },
+    );
+
     it("names everything missing in one message, so the first retry is stored", async () => {
       const deps = openDeps();
       const incomplete = storeArgs({
