@@ -576,6 +576,16 @@ describe("work folder", () => {
     });
   });
 
+  it("refuses a running one of another user", () => {
+    const outputDir = tempDir("output");
+    const folder = leftover(outputDir, "work-1");
+
+    expect(() => clearLeftovers(outputDir)).toThrow(
+      new Error(`another replay is running: ${folder}`),
+    );
+    expect(readdirSync(outputDir)).toEqual(["work-1"]);
+  });
+
   it.each(["work-abc", "work-0", "work-4294967297"])("keeps and names %s", (name) => {
     const outputDir = tempDir("output");
     const folder = leftover(outputDir, name);
