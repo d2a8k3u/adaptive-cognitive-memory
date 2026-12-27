@@ -382,11 +382,14 @@ describe("renderSheet", () => {
     }
   });
 
-  it("masks secrets in a prompt and in a stored abstract", () => {
+  it("masks secrets in a prompt, a folder name and a stored abstract", () => {
     const secret = `npm_${"a1B2".repeat(9)}`;
     const text = renderSheet(
       DRAW,
-      eventsByKey({ input: { prompt: `${"x".repeat(580)} ${secret}` } }),
+      eventsByKey({
+        input: { prompt: `${"x".repeat(580)} ${secret}` },
+        projectDir: `/work/shop ${secret}`,
+      }),
       new Map([...ABSTRACTS, [memoryId(1), `publish\nwith ${secret}`]]),
     );
 
