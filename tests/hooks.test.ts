@@ -266,6 +266,15 @@ function sessionSignals(config: Config, sessionId: string): SignalRow[] {
   }
 }
 
+function failedHeads(config: Config): string[] {
+  const opened = openDatabase(config);
+  try {
+    return opened.db.prepare("SELECT head FROM command_failures").pluck().all() as string[];
+  } finally {
+    opened.db.close();
+  }
+}
+
 interface RecallEventRow {
   sessionId: string | null;
   event: string;
@@ -402,6 +411,67 @@ describe("hooks continuous capture", () => {
     await spawnHook(env, bashEvent("session-interrupt", "npm test", "passed"));
 
     expect(sessionSignals(config, "session-interrupt")).toEqual([]);
+  });
+
+  it("names a loop by the command inside it", async () => {
+    const { env, config } = freshEnv();
+    const loop = "for run in 1 2; do npm test; done";
+
+    await spawnHook(env, bashEvent("session-loop", loop, "failed"));
+    await spawnHook(env, bashEvent("session-loop", loop, "passed"));
+
+    expect(sessionSignals(config, "session-loop")).toEqual([
+      { kind: "resolution", detail: "npm test", closedBy: null },
+    ]);
+  });
+
+  it("opens a moment for a failure without any output", async () => {
+    const { env, config } = freshEnv();
+    const silentFailure = JSON.stringify({
+      hook_event_name: "PostToolUseFailure",
+      cwd: CWD,
+      session_id: "session-silent",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+      tool_use_id: "toolu_silent",
+      error: "Exit code 1",
+      is_interrupt: false,
+    });
+
+    await spawnHook(env, silentFailure);
+    await spawnHook(env, bashEvent("session-silent", "npm test", "passed"));
+
+    expect(sessionSignals(config, "session-silent")).toEqual([
+      { kind: "resolution", detail: "npm test", closedBy: null },
+    ]);
+  });
+
+  it.each(["cd x", "for f in a b"])(
+    "writes nothing for a command without a real command: %s",
+    async (command) => {
+      const { env, config } = freshEnv();
+
+      const failed = await spawnHook(env, bashEvent("session-headless", command, "failed"));
+
+      expect(failed).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(failedHeads(config)).toEqual([]);
+      expect(sessionSignals(config, "session-headless")).toEqual([]);
+    },
+  );
+
+  it("resolves a failed command only when it passes itself", async () => {
+    const { env, config } = freshEnv();
+    const sessionId = "session-other-loop";
+
+    await spawnHook(env, bashEvent(sessionId, "for run in 1 2; do npm test; done", "failed"));
+    await spawnHook(env, bashEvent(sessionId, "for run in 1 2; do npm run lint; done", "passed"));
+    const afterOtherLoop = sessionSignals(config, sessionId);
+    await spawnHook(env, bashEvent(sessionId, "npm test", "passed"));
+
+    expect(afterOtherLoop).toEqual([]);
+    expect(sessionSignals(config, sessionId)).toEqual([
+      { kind: "resolution", detail: "npm test", closedBy: null },
+    ]);
   });
 
   it("returns the checkpoint at the first ordinary stop only, never while a stop hook continues", async () => {

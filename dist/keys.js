@@ -54,8 +54,39 @@ const OPEN_REDIRECTION = /[<>]$/;
 const PIPE = "|";
 const AMPERSAND = "&";
 const OUTPUT_REDIRECTION = ">";
-const LIST_SEPARATORS = new Set([";", "\n"]);
+const NEWLINE = "\n";
+const LIST_SEPARATORS = new Set([";", NEWLINE]);
 const QUOTES = new Set(["'", '"']);
+const LINE_CONTINUATION = `\\${NEWLINE}`;
+const HEREDOC_OPENER = /(?<!<)<<(-?)[ \t]*(['"]?)([A-Za-z_][\w.-]*)\2/g;
+const LEADING_TABS = /^\t+/;
+const COMMENT_MARK = "#";
+const COMMENT_LINE = /^\s*#/;
+const WORDS_WITHOUT_COMMAND = new Set([
+    "done",
+    "fi",
+    "esac",
+    "}",
+    ")",
+    "for",
+    "select",
+]);
+const WORDS_BEFORE_COMMAND = new Set([
+    "do",
+    "then",
+    "else",
+    "elif",
+    "if",
+    "while",
+    "until",
+    "!",
+    "{",
+    "(",
+]);
+const CASE_START = "case";
+const CASE_SUBJECT_END = "in";
+const FUNCTION_START = "function";
+const FUNCTION_PARENTHESES = "()";
 const WHITESPACE = /\s/;
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LISTING_COMMANDS = new Set(["ls", "tree", "du"]);
@@ -202,8 +233,84 @@ function shellPipelines(command) {
     endPipeline();
     return pipelines;
 }
-function withoutWrappers(words) {
+function closingLines(texts) {
+    return { texts, lastIndexes: new Map(texts.map((text, index) => [text, index])) };
+}
+function indexAfterClosingLine(lines, word, start) {
+    const isClosed = (lines.lastIndexes.get(word) ?? -1) >= start;
+    return isClosed ? lines.texts.indexOf(word, start) + 1 : start;
+}
+function withoutHeredocBodies(command) {
+    const lines = command.split(NEWLINE);
+    const exact = closingLines(lines);
+    const untabbed = closingLines(lines.map((line) => line.replace(LEADING_TABS, "")));
+    const kept = [];
     let index = 0;
+    while (index < lines.length) {
+        const line = lines[index];
+        kept.push(line);
+        index += 1;
+        for (const [, tabMark, , word] of line.matchAll(HEREDOC_OPENER)) {
+            index = indexAfterClosingLine(tabMark === "" ? exact : untabbed, word, index);
+        }
+    }
+    return kept.join(NEWLINE);
+}
+function quoteAfter(line, openQuote) {
+    let quote = openQuote;
+    for (const char of line) {
+        if (quote === undefined) {
+            quote = QUOTES.has(char) ? char : undefined;
+        }
+        else if (char === quote) {
+            quote = undefined;
+        }
+    }
+    return quote;
+}
+function withoutCommentLines(command) {
+    let quote;
+    const lines = command.split(NEWLINE).map((line) => {
+        if (quote === undefined && COMMENT_LINE.test(line)) {
+            return "";
+        }
+        quote = quoteAfter(line, quote);
+        return line;
+    });
+    return lines.join(NEWLINE);
+}
+function indexAfterShellWord(words, start) {
+    const word = words[start];
+    if (word === undefined) {
+        return start;
+    }
+    if (WORDS_WITHOUT_COMMAND.has(word) || word.startsWith(COMMENT_MARK)) {
+        return words.length;
+    }
+    if (WORDS_BEFORE_COMMAND.has(word)) {
+        return start + 1;
+    }
+    if (word === CASE_START) {
+        const subjectEnd = words.indexOf(CASE_SUBJECT_END, start);
+        return subjectEnd === -1 ? words.length : subjectEnd + 1;
+    }
+    if (word === FUNCTION_START || words[start + 1] === FUNCTION_PARENTHESES) {
+        return start + 2;
+    }
+    const isCaseLabel = word.endsWith(")") && !word.includes("(") && start + 1 < words.length;
+    return isCaseLabel || word.endsWith(FUNCTION_PARENTHESES) ? start + 1 : start;
+}
+function withoutShellWords(words) {
+    let previous = -1;
+    let index = 0;
+    while (index > previous) {
+        previous = index;
+        index = indexAfterWrappers(words, indexAfterShellWord(words, index));
+    }
+    return words.slice(index);
+}
+function indexAfterWrappers(words, start) {
+    let index = start;
     while (index < words.length) {
         const word = words[index];
         const isPrefix = ENV_ASSIGNMENT.test(word) ||
@@ -214,7 +321,10 @@ function withoutWrappers(words) {
         }
         index += 1;
     }
-    const [command, ...rest] = words.slice(index);
+    return index;
+}
+function withoutWrappers(words) {
+    const [command, ...rest] = words.slice(indexAfterWrappers(words, 0));
     if (command === undefined) {
         return [];
     }
@@ -376,8 +486,9 @@ function commandHead(toolInput) {
     if (command === undefined) {
         return undefined;
     }
-    const producer = shellPipelines(command)
-        .map(([first]) => withoutWrappers(first ?? []))
+    const script = withoutCommentLines(withoutHeredocBodies(command)).replaceAll(LINE_CONTINUATION, " ");
+    const producer = shellPipelines(script)
+        .map(([first]) => withoutWrappers(withoutShellWords(first ?? [])))
         .filter(([word]) => word !== undefined && !NAVIGATION_COMMANDS.has(word))
         .at(-1);
     return producer === undefined ? undefined : leadingWords(producer).join(" ");

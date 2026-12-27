@@ -290,6 +290,35 @@ describe("PostToolUseFailure recall", () => {
     ]);
   });
 
+  it("recalls for each of two loops around different commands", async () => {
+    const env = freshEnv();
+    const moduleRow = "01J8GZSQFAIL000000LOOPMODU";
+    const enoentRow = "01J8GZSQFAIL000000LOOPENOE";
+    seedRows(env, [
+      { id: moduleRow, anchors: ["ModuleNotFoundError"] },
+      { id: enoentRow, anchors: ["ENOENT"] },
+    ]);
+    const sessionId = "two-loops-session";
+
+    const runs = [
+      await failure(env, {
+        sessionId,
+        command: "for run in 1 2; do pytest -q; done",
+        error: "Exit code 1\nModuleNotFoundError: No module named 'requests'",
+      }),
+      await failure(env, {
+        sessionId,
+        command: "for run in 1 2; do npm test; done",
+        error: "Exit code 1\nFileNotFoundError: ENOENT: no such file or directory",
+      }),
+    ];
+
+    expect(runs.map((run) => injectedRowIds(run, [moduleRow, enoentRow]))).toEqual([
+      [moduleRow],
+      [enoentRow],
+    ]);
+  });
+
   it("leaves the head unused when a failure injects nothing", async () => {
     const env = freshEnv();
     seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express"] }]);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { anchorHit, commandHead, keyHit, type MemoryKeys, targetLookup } from "../src/keys";
 
+const LONG_COMMAND_CAP_MS = 300;
 const KEYS: MemoryKeys = {
   conflictKey: "project.primary_database",
   keywords: "postgres advisory-locks rds",
@@ -149,6 +150,22 @@ describe("targetLookup for a command", () => {
     expect(bashAnchors(nested)).not.toContain("deepest");
   });
 
+  it.each([
+    {
+      command: 'for f in a b; do cat "$f"; done',
+      anchors: ["for", "for f", "for f in", "do", "do cat", "do cat $f", "done"],
+    },
+    {
+      command: "cat > x <<'EOF'\nnpm test\nEOF",
+      anchors: ["cat", "cat >", "cat > x", "npm", "npm test", "EOF"],
+    },
+  ])(
+    "keeps the recall lookup of a loop and of a heredoc command: $command",
+    ({ command, anchors }) => {
+      expect(bashAnchors(command)).toEqual(anchors);
+    },
+  );
+
   it("offers the head words as tokens for the keyword signal", () => {
     expect(
       targetLookup(
@@ -177,6 +194,44 @@ describe("commandHead", () => {
     { command: "cd billing", head: undefined },
   ])("names $command by $head", ({ command, head }) => {
     expect(commandHead({ command })).toBe(head);
+  });
+
+  it.each([
+    { command: 'for f in a b; do cat "$f"; done', head: "cat $f" },
+    { command: "for f in a; do npm test; done | tail -5", head: "npm test" },
+    { command: "if true; then npm test; fi", head: "npm test" },
+    { command: "check() {\n npm test\n}", head: "npm test" },
+    { command: "check () { npm test; }", head: "npm test" },
+    { command: "function check { npm test; }", head: "npm test" },
+    { command: "(\n cd x\n npm test\n)", head: "npm test" },
+    { command: "case $x in\n a) npm test ;;\nesac", head: "npm test" },
+    { command: "cat > x <<'EOF'\nnpm run lint\nEOF", head: "cat" },
+    { command: "cat > x << 'EOF'\nnpm run lint\nEOF", head: "cat" },
+    { command: "python3 - <<'PY'\nprint(1)\nPY", head: "python3" },
+    { command: 'git commit -m "$(cat <<\'EOF\'\na 5" pipe\nEOF\n)"', head: "git commit" },
+    { command: "cat <<A <<-B\nfirst\nA\nsecond\n\tB\nnpm test", head: "npm test" },
+    { command: "npm test \\\n --watch", head: "npm test" },
+    { command: "echo $((1<<N))\nnpm test", head: "npm test" },
+    { command: "time { npm test; }", head: "npm test" },
+    { command: "time ./done x", head: "done x" },
+    { command: "# don't stop\nnpm test", head: "npm test" },
+    { command: 'python3 -c "\n# it\nprint(1)\n# end"\nmake', head: "make" },
+    { command: "if x; then # note\n npm test\nfi", head: "npm test" },
+    { command: "for f in a b", head: undefined },
+    { command: "# note", head: undefined },
+    { command: "cd x", head: undefined },
+  ])("names $command by $head", ({ command, head }) => {
+    expect(commandHead({ command })).toBe(head);
+  });
+
+  it.each([
+    { input: "100,000 lines <<A without an end", command: "<<A\n".repeat(100_000) },
+    { input: "40,000 × do", command: "do ".repeat(40_000) },
+    { input: "40,000 × do time", command: "do time ".repeat(40_000) },
+  ])("stays linear on long input: $input", ({ command }) => {
+    const started = performance.now();
+    commandHead({ command });
+    expect(performance.now() - started).toBeLessThan(LONG_COMMAND_CAP_MS);
   });
 
   it("names nothing without a command string", () => {
