@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { embedPassage } from "../src/embeddings";
 import { resolveProjectId } from "../src/ids";
 import { storeNotice, writeMovedMarker } from "../src/storelocation";
 import { testModelCacheDir, testModelEnv } from "../vitest.config";
+import { extractEngine } from "./baseline-engine";
 import { type ProcessResult, runProcess, seedConfig } from "./fixtures/seed";
 
 const BASELINE_COMMIT = "e573fbf893b9196ff7ba0ee9937b5d6021b4a529";
@@ -24,7 +25,6 @@ const BASELINE_HOOKS = join(BASELINE_ROOT, "dist", "hooks.js");
 const CURRENT_HOOKS = join(process.cwd(), "dist", "hooks.js");
 const HOOK_KILL_MS = 25_000;
 const SCENARIO_TIMEOUT_MS = 90_000;
-const ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
 const MARKER_DIGEST = "golden-digest";
 
 const FEEDBACK_TOOL = "mcp__plugin_adaptive-cognitive-memory_memory__memory_feedback";
@@ -270,26 +270,6 @@ const SEED_HISTORY: readonly Record<string, unknown>[] = [
 const SEED_DIR = mkdtempSync(join(tmpdir(), "acm-golden-seed-"));
 const EMPTY_STORE_DIR = mkdtempSync(join(tmpdir(), "acm-golden-empty-"));
 
-function extractBaseline(): void {
-  const probe = spawnSync("git", ["cat-file", "-e", BASELINE_COMMIT], { cwd: process.cwd() });
-  if (probe.error !== undefined) {
-    throw probe.error;
-  }
-  if (probe.status !== 0) {
-    throw new Error(
-      `baseline commit ${BASELINE_COMMIT} is missing from this clone: check out the full history (actions/checkout with fetch-depth: 0)`,
-    );
-  }
-  rmSync(BASELINE_ROOT, { recursive: true, force: true });
-  mkdirSync(BASELINE_ROOT, { recursive: true });
-  const archive = execFileSync(
-    "git",
-    ["archive", BASELINE_COMMIT, "dist", ".claude-plugin", "package.json"],
-    { cwd: process.cwd(), maxBuffer: ARCHIVE_MAX_BYTES },
-  );
-  execFileSync("tar", ["-x", "-C", BASELINE_ROOT], { input: archive });
-}
-
 async function seedStore(): Promise<void> {
   const opened = openDatabase(seedConfig(SEED_DIR, testModelCacheDir));
   try {
@@ -399,7 +379,7 @@ function expectBaselineShape(baseline: ProcessResult, scenario: Scenario): void 
 }
 
 beforeAll(async () => {
-  extractBaseline();
+  extractEngine(BASELINE_COMMIT, GOLDEN_CACHE);
   await seedStore();
   const seedEnv = {
     ...engineHome({ name: "seed", input: {}, injects: false }).env,
