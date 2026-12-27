@@ -1,6 +1,8 @@
 import { STORED_ANCHOR_LIST } from "./db/anchors";
 import type { Db } from "./db/database";
+import type { TriggerEvent } from "./db/events";
 import { clearEmbeddingTimeout, recordEmbeddingTimeout } from "./db/health";
+import { mutedAnchors } from "./db/triggers";
 import { VISIBLE_TO_PROJECT } from "./db/visibility";
 import { DeadlineExceededError, embedQuery, modelCached, withDeadline } from "./embeddings";
 import type { PromptCandidate, RecalledMemory, ToolCandidate } from "./gate";
@@ -92,6 +94,7 @@ export interface PromptCandidates {
 }
 
 export interface ToolRequest {
+  readonly event: TriggerEvent;
   readonly projectId: string;
   readonly lookup: ToolLookup;
   readonly keywordSignal: boolean;
@@ -345,12 +348,17 @@ export async function promptCandidates(
 export function toolCandidates(db: Db, request: ToolRequest): ToolCandidate[] {
   const tokens = new Set(request.lookup.tokens);
   const anchored = anchoredIds(db, request);
+  const muted = mutedAnchors(db, request.event, anchored);
   const keyed = request.keywordSignal ? keywordIds(db, request) : [];
   return memoriesByIds(db, [...anchored, ...keyed], request.now).map((memory) => {
     const keys = memoryKeys(memory);
     return {
       ...recalledMemory(memory),
-      match: closestMatch(keys.anchors, request.lookup.anchors, NO_MUTED_ANCHORS),
+      match: closestMatch(
+        keys.anchors,
+        request.lookup.anchors,
+        muted.get(memory.id) ?? NO_MUTED_ANCHORS,
+      ),
       keyHit: keyHit(tokens, keys),
     };
   });

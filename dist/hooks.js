@@ -266,11 +266,10 @@ function promptText(scope, prompt) {
         return recall;
     });
 }
-async function gatedToolRows(opened, scope, projectId, lookup, gate, alreadyShown) {
+async function gatedToolRows(opened, scope, moment, gate, alreadyShown) {
     const { toolCandidates } = await import("./search.js");
     const candidates = toolCandidates(opened.db, {
-        projectId,
-        lookup,
+        ...moment,
         keywordSignal: gate.keywordSignal,
         now: scope.now,
     });
@@ -280,7 +279,7 @@ async function toolRecall(opened, scope, projectId, lookup) {
     if (lookup === undefined) {
         return recordAbstention(opened, scope, "PreToolUse");
     }
-    const rows = await gatedToolRows(opened, scope, projectId, lookup, calibration_1.TOOL_GATE, alreadyInjected(opened, scope));
+    const rows = await gatedToolRows(opened, scope, { event: "PreToolUse", projectId, lookup }, calibration_1.TOOL_GATE, alreadyInjected(opened, scope));
     return injectAndRecord(opened, scope, {
         event: "PreToolUse",
         rows,
@@ -398,7 +397,7 @@ async function failureRecall(opened, scope, failure) {
     if (lookup === undefined) {
         return recordAbstention(opened, scope, "PostToolUseFailure");
     }
-    const rows = await gatedToolRows(opened, scope, failure.projectId, lookup, calibration_1.FAILURE_GATE, (0, injections_1.idsShownForFailure)(opened.db, { sessionId: failure.sessionId, now: scope.now }));
+    const rows = await gatedToolRows(opened, scope, { event: "PostToolUseFailure", projectId: failure.projectId, lookup }, calibration_1.FAILURE_GATE, (0, injections_1.idsShownForFailure)(opened.db, { sessionId: failure.sessionId, now: scope.now }));
     const injection = (0, inject_1.renderInjection)(rows, scope.config.pretoolBudgetTokens, scope.profile.doctorInstruction);
     if (injection.injectedIds.length === 0) {
         return recordAbstention(opened, scope, "PostToolUseFailure");

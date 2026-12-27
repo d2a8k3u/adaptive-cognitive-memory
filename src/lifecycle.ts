@@ -175,6 +175,21 @@ export function trialEvidenceTransition(evidence: TrialEvidence): Transition | u
   };
 }
 
+export interface TriggerEvidence {
+  readonly judgedSessions: number;
+  readonly usedSessions: number;
+}
+
+export const TRIGGER_MUTE_MIN_JUDGED_SESSIONS = 10;
+export const TRIGGER_MUTE_MAX_USED_SHARE = 0.1;
+
+export function triggerIsNoise({ judgedSessions, usedSessions }: TriggerEvidence): boolean {
+  return (
+    judgedSessions >= TRIGGER_MUTE_MIN_JUDGED_SESSIONS &&
+    usedSessions / judgedSessions <= TRIGGER_MUTE_MAX_USED_SHARE
+  );
+}
+
 export const FRESH_COUNTERS: ReceiptCounters = {
   usedCount: 0,
   wrongCount: 0,

@@ -3,6 +3,8 @@ import { PINNED_KINDS } from "../session";
 import {
   type InjectionFact,
   type MemoryCount,
+  type MutedTriggerFact,
+  type MutedTriggers,
   type OpenSignalFact,
   RECALL_RATE_WINDOW,
   type ReasonCount,
@@ -102,6 +104,22 @@ function recentInjections(db: Db): InjectionFact[] {
     .all(STATUS_LIST_LIMIT) as InjectionFact[];
 }
 
+function mutedTriggers(db: Db, projectId: string): MutedTriggers {
+  const visibleMutes = `FROM muted_anchors a JOIN memories m ON m.id = a.memory_id
+    WHERE ${VISIBLE_TO_PROJECT}`;
+  const { count } = db.prepare(`SELECT count(*) AS count ${visibleMutes}`).get(projectId) as {
+    count: number;
+  };
+  const newest = db
+    .prepare(
+      `SELECT m.id, m.title, a.event, a.anchor, a.judged_sessions AS judgedSessions,
+         a.used_sessions AS usedSessions, a.muted_at AS mutedAt
+       ${visibleMutes} ORDER BY a.muted_at DESC, m.id LIMIT ?`,
+    )
+    .all(projectId, STATUS_LIST_LIMIT) as MutedTriggerFact[];
+  return { count, newest };
+}
+
 export function statusFacts(db: Db, projectId: string): StatusFacts {
   return {
     projectId,
@@ -114,5 +132,6 @@ export function statusFacts(db: Db, projectId: string): StatusFacts {
     verdictCoverage: verdictCoverage(db),
     openSignals: openSignalFacts(db),
     recentInjections: recentInjections(db),
+    mutedTriggers: mutedTriggers(db, projectId),
   };
 }

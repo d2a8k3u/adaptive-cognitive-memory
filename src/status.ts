@@ -1,6 +1,7 @@
 import { TOOL_STEP_KINDS, type ToolStepKind } from "./authoring";
 import type { SignalKind } from "./capture";
-import { RECALL_EVENT_NAMES, type RecallEventName } from "./db/events";
+import { RECALL_EVENT_NAMES, type RecallEventName, type TriggerEvent } from "./db/events";
+import type { TriggerEvidence } from "./lifecycle";
 import {
   MEMORY_KINDS,
   MEMORY_SCOPES,
@@ -48,6 +49,19 @@ export interface InjectionFact {
   readonly at: string;
 }
 
+export interface MutedTriggerFact extends TriggerEvidence {
+  readonly id: string;
+  readonly title: string;
+  readonly event: TriggerEvent;
+  readonly anchor: string;
+  readonly mutedAt: string;
+}
+
+export interface MutedTriggers {
+  readonly count: number;
+  readonly newest: readonly MutedTriggerFact[];
+}
+
 export interface RecallEventCount {
   readonly event: RecallEventName;
   readonly events: number;
@@ -70,6 +84,7 @@ export interface StatusFacts {
   readonly verdictCoverage: { readonly injections: number; readonly judged: number };
   readonly openSignals: readonly OpenSignalFact[];
   readonly recentInjections: readonly InjectionFact[];
+  readonly mutedTriggers: MutedTriggers;
 }
 
 type KindCounts = Record<MemoryKind, number>;
@@ -106,6 +121,18 @@ export interface StatusReport {
     readonly age_seconds: number;
   }[];
   readonly last_injections: readonly InjectionFact[];
+  readonly muted_triggers: {
+    readonly count: number;
+    readonly newest: readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly event: TriggerEvent;
+      readonly anchor: string;
+      readonly judged_sessions: number;
+      readonly used_sessions: number;
+      readonly muted_at: string;
+    }[];
+  };
 }
 
 function ratio(part: number, whole: number): number | null {
@@ -199,5 +226,17 @@ export function statusReport(facts: StatusFacts, now: string): StatusReport {
       age_seconds: ageSeconds(signal.openedAt, now),
     })),
     last_injections: facts.recentInjections,
+    muted_triggers: {
+      count: facts.mutedTriggers.count,
+      newest: facts.mutedTriggers.newest.map((trigger) => ({
+        id: trigger.id,
+        title: trigger.title,
+        event: trigger.event,
+        anchor: trigger.anchor,
+        judged_sessions: trigger.judgedSessions,
+        used_sessions: trigger.usedSessions,
+        muted_at: trigger.mutedAt,
+      })),
+    },
   };
 }

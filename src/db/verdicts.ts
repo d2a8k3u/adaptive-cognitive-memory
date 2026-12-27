@@ -1,6 +1,7 @@
 import { FEEDBACK_VERDICTS, type FeedbackVerdicts } from "../lifecycle";
 import { settleVerdictEvidence } from "./lifecycle";
 import type { StateStore } from "./transitions";
+import { settleTriggers } from "./triggers";
 
 export interface VerdictRecord {
   readonly sessionId: string;
@@ -24,5 +25,6 @@ export function recordVerdicts(store: StateStore, record: VerdictRecord): void {
       }
     }
     settleVerdictEvidence(store, judged, record.at);
+    settleTriggers(db, record);
   }).immediate();
 }

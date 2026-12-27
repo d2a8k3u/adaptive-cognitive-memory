@@ -13,6 +13,7 @@ exports.promptCandidates = promptCandidates;
 exports.toolCandidates = toolCandidates;
 const anchors_1 = require("./db/anchors");
 const health_1 = require("./db/health");
+const triggers_1 = require("./db/triggers");
 const visibility_1 = require("./db/visibility");
 const embeddings_1 = require("./embeddings");
 const inject_1 = require("./inject");
@@ -172,12 +173,13 @@ async function promptCandidates(source, request) {
 function toolCandidates(db, request) {
     const tokens = new Set(request.lookup.tokens);
     const anchored = anchoredIds(db, request);
+    const muted = (0, triggers_1.mutedAnchors)(db, request.event, anchored);
     const keyed = request.keywordSignal ? keywordIds(db, request) : [];
     return memoriesByIds(db, [...anchored, ...keyed], request.now).map((memory) => {
         const keys = memoryKeys(memory);
         return {
             ...recalledMemory(memory),
-            match: (0, keys_1.closestMatch)(keys.anchors, request.lookup.anchors, NO_MUTED_ANCHORS),
+            match: (0, keys_1.closestMatch)(keys.anchors, request.lookup.anchors, muted.get(memory.id) ?? NO_MUTED_ANCHORS),
             keyHit: (0, keys_1.keyHit)(tokens, keys),
         };
     });

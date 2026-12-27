@@ -1152,6 +1152,7 @@ describe("tools", () => {
         return lookup === undefined
           ? undefined
           : toolCandidates(deps.env.db, {
+              event: "PreToolUse",
               projectId: deps.projectId,
               lookup,
               keywordSignal: false,

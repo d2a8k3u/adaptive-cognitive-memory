@@ -59,7 +59,7 @@ import { parseFeedbackVerdicts } from "./lifecycle";
 import { sessionNotice, storageOutage } from "./outage";
 import { admitPrompt } from "./prompt";
 import { daysBefore, RECALL_EVENTS_KEPT, SESSION_HISTORY_RETENTION_DAYS } from "./retention";
-import type { DegradedFlags } from "./search";
+import type { DegradedFlags, ToolRequest } from "./search";
 import {
   routesLessons,
   routingLine,
@@ -463,15 +463,13 @@ function promptText(scope: HookScope, prompt: string): Promise<string> {
 async function gatedToolRows(
   opened: OpenedDb,
   scope: HookScope,
-  projectId: string,
-  lookup: ToolLookup,
+  moment: Pick<ToolRequest, "event" | "projectId" | "lookup">,
   gate: ToolGate,
   alreadyShown: ReadonlySet<string>,
 ): Promise<ToolCandidate[]> {
   const { toolCandidates } = await import("./search.js");
   const candidates = toolCandidates(opened.db, {
-    projectId,
-    lookup,
+    ...moment,
     keywordSignal: gate.keywordSignal,
     now: scope.now,
   });
@@ -490,8 +488,7 @@ async function toolRecall(
   const rows = await gatedToolRows(
     opened,
     scope,
-    projectId,
-    lookup,
+    { event: "PreToolUse", projectId, lookup },
     TOOL_GATE,
     alreadyInjected(opened, scope),
   );
@@ -641,8 +638,7 @@ async function failureRecall(
   const rows = await gatedToolRows(
     opened,
     scope,
-    failure.projectId,
-    lookup,
+    { event: "PostToolUseFailure", projectId: failure.projectId, lookup },
     FAILURE_GATE,
     idsShownForFailure(opened.db, { sessionId: failure.sessionId, now: scope.now }),
   );

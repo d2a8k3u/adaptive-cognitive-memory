@@ -13,9 +13,12 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { type Config, loadConfig } from "../src/cfg";
 import { type OpenedDb, openDatabase } from "../src/db/database";
+import { recordInjections } from "../src/db/injections";
+import { recordVerdicts } from "../src/db/verdicts";
 import { embedPassage, modelCached } from "../src/embeddings";
 import { resolveProjectId } from "../src/ids";
 import { estimateTokens } from "../src/inject";
+import { TRIGGER_MUTE_MIN_JUDGED_SESSIONS } from "../src/lifecycle";
 import {
   acquireDownloadLock,
   downloadLockPath,
@@ -901,6 +904,77 @@ describe("hooks pre-tool-use", () => {
     expect(shownLines(config)).toEqual([
       { event: "PreToolUse", memoryId: pushProcedure, anchor: "git push" },
     ]);
+  });
+
+  it("shows nothing and records no line for a muted trigger, which still fires on a failure", async () => {
+    const { env, config } = freshEnv();
+    const pushRule = "01J8GZSQHOOKMUTED0000PUSH0";
+    await seedMemories(config, [
+      {
+        id: pushRule,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "procedural",
+        kind: "constraint",
+        anchors: ["git push"],
+        title: "push rule",
+        abstract: "rebase on the main branch before every push",
+        content: "body of the push rule",
+        importance: 0.5,
+      },
+    ]);
+    const opened = openDatabase(config);
+    try {
+      for (let session = 1; session < TRIGGER_MUTE_MIN_JUDGED_SESSIONS; session += 1) {
+        const sessionId = `session-past-${session}`;
+        recordInjections(opened, {
+          sessionId,
+          event: "PreToolUse",
+          at: `2026-10-14T10:0${session}:00.000Z`,
+          memoryIds: [pushRule],
+          anchors: new Map([[pushRule, "git push"]]),
+        });
+        recordVerdicts(opened, {
+          sessionId,
+          verdicts: { used: [], wrong: [], not_applicable: [pushRule] },
+          at: `2026-10-14T10:0${session}:30.000Z`,
+        });
+      }
+    } finally {
+      opened.db.close();
+    }
+    const push = (sessionId: string): string =>
+      JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: CWD,
+        session_id: sessionId,
+        tool_name: "Bash",
+        tool_input: { command: "git push origin main" },
+      });
+
+    const shown = await spawnHook(env, push("session-last-showing"));
+    await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "PostToolUse",
+        cwd: CWD,
+        session_id: "session-last-showing",
+        tool_name: FEEDBACK_TOOL_NAME,
+        tool_input: { not_applicable: [pushRule] },
+        tool_response: { memories: [{ id: pushRule, state: "active" }] },
+      }),
+    );
+    const linesBefore = shownLines(config).length;
+    const muted = await spawnHook(env, push("session-muted"));
+
+    expect(injectedContext(shown, "PreToolUse")).toContain("rebase on the main branch");
+    expect(muted).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(shownLines(config)).toHaveLength(linesBefore);
+    expect(recallEvents(config).filter((row) => row.sessionId === "session-muted")).toEqual([
+      { sessionId: "session-muted", event: "PreToolUse", injected: 0 },
+    ]);
+    const failed = await spawnHook(env, bashEvent("session-muted", "git push origin", "failed"));
+    expect(injectedContext(failed, "PostToolUseFailure")).toContain("rebase on the main branch");
   });
 });
 
