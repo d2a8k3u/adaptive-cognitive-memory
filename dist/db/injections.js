@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.sessionInjectedIds = sessionInjectedIds;
 exports.idsShownSinceStart = idsShownSinceStart;
+exports.idsShownForFailure = idsShownForFailure;
 exports.recentInjectionEventTimes = recentInjectionEventTimes;
 exports.recordReceipt = recordReceipt;
 exports.recordInjections = recordInjections;
@@ -12,13 +13,25 @@ function sessionInjectedIds(db, sessionId) {
         .all(sessionId);
     return new Set(rows.map((row) => row.id));
 }
+const SINCE_LATEST_START = `at >= COALESCE(
+  (SELECT max(at) FROM injections WHERE session_id = @sessionId AND event = 'SessionStart'), '')`;
+const NEWEST_TOOL_CALL_AT = `(SELECT at FROM recall_events
+  WHERE session_id = @sessionId AND event = 'PreToolUse' ORDER BY id DESC LIMIT 1)`;
 function idsShownSinceStart(db, { sessionId, now }) {
     const rows = db
         .prepare(`SELECT DISTINCT memory_id AS id FROM injections
-       WHERE session_id = ? AND at >= COALESCE(
-         (SELECT max(at) FROM injections WHERE session_id = ? AND event = 'SessionStart'), '')
-         AND (event <> 'SessionStart' OR at = ?)`)
-        .all(sessionId, sessionId, now);
+       WHERE session_id = @sessionId AND ${SINCE_LATEST_START}
+         AND (event <> 'SessionStart' OR at = @now)`)
+        .all({ sessionId, now });
+    return new Set(rows.map((row) => row.id));
+}
+function idsShownForFailure(db, { sessionId, now }) {
+    const rows = db
+        .prepare(`SELECT DISTINCT memory_id AS id FROM injections
+       WHERE session_id = @sessionId AND (
+         (event = 'PreToolUse' AND (at = @now OR at >= ${NEWEST_TOOL_CALL_AT}))
+         OR (event = 'PostToolUseFailure' AND ${SINCE_LATEST_START}))`)
+        .all({ sessionId, now });
     return new Set(rows.map((row) => row.id));
 }
 function recentInjectionEventTimes(db, limit) {

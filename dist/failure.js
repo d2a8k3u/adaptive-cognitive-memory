@@ -79,9 +79,10 @@ function failureSignature(error) {
     const terms = [...new Set(candidateTerms(withoutNoise(body)))].slice(0, exports.FAILURE_TERMS_MAX);
     return { exitCode, terms };
 }
-function failureLookup(signature) {
-    if (signature.terms.length === 0) {
+function failureLookup(signature, commandAnchors) {
+    const anchors = [...new Set([...signature.terms, ...commandAnchors])];
+    if (anchors.length === 0) {
         return undefined;
     }
-    return { anchors: signature.terms, tokens: (0, prompt_1.distinctWords)(signature.terms.join(" ")) };
+    return { anchors, tokens: (0, prompt_1.distinctWords)(signature.terms.join(" ")) };
 }

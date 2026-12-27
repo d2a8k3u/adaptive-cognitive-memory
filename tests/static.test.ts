@@ -292,14 +292,15 @@ describe("recall docs", () => {
     expect(section).toContain("command head alone never");
   });
 
-  it("skill says to anchor an error lesson on its stable tokens, that only anchors match on an error and that a command head alone never recalls it", () => {
+  it("skill says to anchor an error lesson on its stable tokens or its command and that the first word of a longer command alone never recalls it", () => {
     const skill = readFileSync(join(process.cwd(), "skills", "memory", "SKILL.md"), "utf8");
 
     expect(skill).toContain(
       "A lesson about an error: put its stable tokens — the code, class name or module name (`SQLITE_BUSY`, `ModuleNotFoundError`, `express`) — into `anchors`",
     );
-    expect(skill).toContain("only through an anchor equal to a token of its error");
-    expect(skill).toContain("a command head alone never recalls it");
+    expect(skill).toContain(
+      "A failing Bash command recalls it through an anchor equal to a token of its error, or to the command (whole, or its first two words), once per session and command; keywords are not matched there, and the first word of a longer command alone never recalls it.",
+    );
   });
 
   it("skill says to save the correct call after a failed command, anchored on that command", () => {

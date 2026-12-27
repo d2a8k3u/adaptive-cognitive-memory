@@ -95,9 +95,13 @@ export function failureSignature(error: string): FailureSignature {
   return { exitCode, terms };
 }
 
-export function failureLookup(signature: FailureSignature): ToolLookup | undefined {
-  if (signature.terms.length === 0) {
+export function failureLookup(
+  signature: FailureSignature,
+  commandAnchors: readonly string[],
+): ToolLookup | undefined {
+  const anchors = [...new Set([...signature.terms, ...commandAnchors])];
+  if (anchors.length === 0) {
     return undefined;
   }
-  return { anchors: signature.terms, tokens: distinctWords(signature.terms.join(" ")) };
+  return { anchors, tokens: distinctWords(signature.terms.join(" ")) };
 }

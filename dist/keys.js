@@ -5,6 +5,7 @@ exports.keyHit = keyHit;
 exports.parseStoredList = parseStoredList;
 exports.anchorHit = anchorHit;
 exports.commandHead = commandHead;
+exports.failedCommandAnchors = failedCommandAnchors;
 exports.targetLookup = targetLookup;
 const node_path_1 = require("node:path");
 const prompt_1 = require("./prompt");
@@ -341,17 +342,25 @@ function withoutWrappers(words) {
     }
     return [command.includes(DIRECTORY_SEPARATOR) ? (0, node_path_1.basename)(command) : command, ...rest];
 }
-function heads(words) {
-    return Array.from({ length: Math.min(exports.MAX_HEAD_WORDS, words.length) }, (_, index) => words.slice(0, index + 1).join(" "));
+function headForms(words) {
+    return Array.from({ length: Math.min(exports.MAX_HEAD_WORDS, words.length) }, (_, index) => words.slice(0, index + 1));
 }
-function commandHeads(segment) {
+function commandForms(segment) {
     const words = withoutWrappers(segment);
     const [command, subcommand] = words;
     if (command === undefined) {
         return [];
     }
     const runsAnotherCommand = subcommand !== undefined && (RUNNER_SUBCOMMANDS[command] ?? []).includes(subcommand);
-    return runsAnotherCommand ? [...heads(words), ...commandHeads(words.slice(2))] : heads(words);
+    return runsAnotherCommand
+        ? [...headForms(words), ...commandForms(words.slice(2))]
+        : headForms(words);
+}
+function joinedWords(words) {
+    return words.join(" ");
+}
+function commandHeads(segment) {
+    return commandForms(segment).map(joinedWords);
 }
 function pathArgument(word, projectDir) {
     if (word.startsWith(FLAG_MARK) || !word.includes(DIRECTORY_SEPARATOR) || URL_SCHEME.test(word)) {
@@ -492,7 +501,7 @@ function leadingWords(words) {
     const firstStop = rest.findIndex(endsHead);
     return [command, ...(firstStop === -1 ? rest : rest.slice(0, firstStop))];
 }
-function commandHead(toolInput) {
+function producerWords(toolInput) {
     const command = stringProperty(toolInput, "command");
     if (command === undefined) {
         return undefined;
@@ -502,7 +511,20 @@ function commandHead(toolInput) {
         .map(([first]) => withoutWrappers(withoutShellWords(first ?? [])))
         .filter(([word]) => word !== undefined && !NAVIGATION_COMMANDS.has(word))
         .at(-1);
-    return producer === undefined ? undefined : leadingWords(producer).join(" ");
+    return producer === undefined ? undefined : leadingWords(producer);
+}
+function commandHead(toolInput) {
+    const words = producerWords(toolInput);
+    return words === undefined ? undefined : joinedWords(words);
+}
+function failedCommandAnchors(toolInput) {
+    const words = producerWords(toolInput) ?? [];
+    if (words.length <= 1) {
+        return words;
+    }
+    return commandForms(words)
+        .filter((form) => form.length > 1)
+        .map(joinedWords);
 }
 function filesLookup(tool, paths, projectDir) {
     const lookups = paths

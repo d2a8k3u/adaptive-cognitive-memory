@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { anchorHit, commandHead, keyHit, type MemoryKeys, targetLookup } from "../src/keys";
+import {
+  anchorHit,
+  commandHead,
+  failedCommandAnchors,
+  keyHit,
+  type MemoryKeys,
+  targetLookup,
+} from "../src/keys";
 
 const LONG_COMMAND_CAP_MS = 300;
 const KEYS: MemoryKeys = {
@@ -247,6 +254,23 @@ describe("commandHead", () => {
 
   it("names nothing without a command string", () => {
     expect(commandHead({ file_path: "src/app.ts" })).toBeUndefined();
+  });
+});
+
+describe("failedCommandAnchors", () => {
+  it.each([
+    { command: "pytest -q", anchors: ["pytest"] },
+    { command: "npm test -- --run", anchors: ["npm test"] },
+    { command: "git push origin main", anchors: ["git push", "git push origin"] },
+    { command: "uv run pytest -q", anchors: ["uv run", "uv run pytest"] },
+    { command: "for f in a; do npm test; done", anchors: ["npm test"] },
+    { command: "cd x", anchors: [] },
+  ])("anchors a failed $command on $anchors", ({ command, anchors }) => {
+    expect(failedCommandAnchors({ command })).toEqual(anchors);
+  });
+
+  it("anchors nothing without a command string", () => {
+    expect(failedCommandAnchors({ file_path: "src/app.ts" })).toEqual([]);
   });
 });
 

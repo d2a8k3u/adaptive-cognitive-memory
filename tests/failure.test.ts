@@ -152,14 +152,35 @@ describe("failureSignature", () => {
 });
 
 describe("failureLookup", () => {
-  it("abstains when the error holds no signature term", () => {
-    expect(failureLookup(failureSignature("Exit code 1\nassert 1 == 2"))).toBeUndefined();
-  });
-
-  it("matches the terms as anchors and their content words against the keys", () => {
-    expect(failureLookup({ exitCode: 1, terms: ["SQLITE_BUSY", "tax.py"] })).toEqual({
-      anchors: ["SQLITE_BUSY", "tax.py"],
-      tokens: ["sqlite", "busy", "tax", "py"],
-    });
+  it.each([
+    {
+      source: "the error terms alone",
+      terms: ["SQLITE_BUSY", "tax.py"],
+      commandAnchors: [],
+      lookup: { anchors: ["SQLITE_BUSY", "tax.py"], tokens: ["sqlite", "busy", "tax", "py"] },
+    },
+    {
+      source: "the command alone, without keyword tokens",
+      terms: [],
+      commandAnchors: ["npm test"],
+      lookup: { anchors: ["npm test"], tokens: [] },
+    },
+    {
+      source: "both, terms first and a shared anchor once",
+      terms: ["ENOENT", "check.sh"],
+      commandAnchors: ["check.sh", "npm test"],
+      lookup: {
+        anchors: ["ENOENT", "check.sh", "npm test"],
+        tokens: ["enoent", "check", "sh"],
+      },
+    },
+    {
+      source: "neither",
+      terms: [],
+      commandAnchors: [],
+      lookup: undefined,
+    },
+  ])("looks a failure up by $source", ({ terms, commandAnchors, lookup }) => {
+    expect(failureLookup({ exitCode: 1, terms }, commandAnchors)).toEqual(lookup);
   });
 });

@@ -396,13 +396,13 @@ function withoutWrappers(words: readonly string[]): string[] {
   return [command.includes(DIRECTORY_SEPARATOR) ? basename(command) : command, ...rest];
 }
 
-function heads(words: readonly string[]): string[] {
+function headForms(words: readonly string[]): (readonly string[])[] {
   return Array.from({ length: Math.min(MAX_HEAD_WORDS, words.length) }, (_, index) =>
-    words.slice(0, index + 1).join(" "),
+    words.slice(0, index + 1),
   );
 }
 
-function commandHeads(segment: readonly string[]): string[] {
+function commandForms(segment: readonly string[]): (readonly string[])[] {
   const words = withoutWrappers(segment);
   const [command, subcommand] = words;
   if (command === undefined) {
@@ -410,7 +410,17 @@ function commandHeads(segment: readonly string[]): string[] {
   }
   const runsAnotherCommand =
     subcommand !== undefined && (RUNNER_SUBCOMMANDS[command] ?? []).includes(subcommand);
-  return runsAnotherCommand ? [...heads(words), ...commandHeads(words.slice(2))] : heads(words);
+  return runsAnotherCommand
+    ? [...headForms(words), ...commandForms(words.slice(2))]
+    : headForms(words);
+}
+
+function joinedWords(words: readonly string[]): string {
+  return words.join(" ");
+}
+
+function commandHeads(segment: readonly string[]): string[] {
+  return commandForms(segment).map(joinedWords);
 }
 
 function pathArgument(word: string, projectDir: string): string | undefined {
@@ -579,7 +589,7 @@ function leadingWords(words: readonly string[]): string[] {
   return [command, ...(firstStop === -1 ? rest : rest.slice(0, firstStop))];
 }
 
-export function commandHead(toolInput: unknown): string | undefined {
+function producerWords(toolInput: unknown): readonly string[] | undefined {
   const command = stringProperty(toolInput, "command");
   if (command === undefined) {
     return undefined;
@@ -592,7 +602,22 @@ export function commandHead(toolInput: unknown): string | undefined {
     .map(([first]) => withoutWrappers(withoutShellWords(first ?? [])))
     .filter(([word]) => word !== undefined && !NAVIGATION_COMMANDS.has(word))
     .at(-1);
-  return producer === undefined ? undefined : leadingWords(producer).join(" ");
+  return producer === undefined ? undefined : leadingWords(producer);
+}
+
+export function commandHead(toolInput: unknown): string | undefined {
+  const words = producerWords(toolInput);
+  return words === undefined ? undefined : joinedWords(words);
+}
+
+export function failedCommandAnchors(toolInput: unknown): readonly string[] {
+  const words = producerWords(toolInput) ?? [];
+  if (words.length <= 1) {
+    return words;
+  }
+  return commandForms(words)
+    .filter((form) => form.length > 1)
+    .map(joinedWords);
 }
 
 export type ToolTarget =

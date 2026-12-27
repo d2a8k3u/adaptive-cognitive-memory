@@ -10,6 +10,7 @@ import type { Db, OpenedDb } from "./db/database";
 import { pruneRecallEvents, type RecallEventName, recordRecallEvent } from "./db/events";
 import { claimFailureRecall, pruneFailureRecalls } from "./db/failures";
 import {
+  idsShownForFailure,
   idsShownSinceStart,
   recentInjectionEventTimes,
   recordInjections,
@@ -46,7 +47,13 @@ import {
   resolveProjectId,
 } from "./ids";
 import { type Injection, renderInjection } from "./inject";
-import { commandHead, type ToolLookup, type ToolTarget, targetLookup } from "./keys";
+import {
+  commandHead,
+  failedCommandAnchors,
+  type ToolLookup,
+  type ToolTarget,
+  targetLookup,
+} from "./keys";
 import { parseFeedbackVerdicts } from "./lifecycle";
 import { sessionNotice, storageOutage } from "./outage";
 import { admitPrompt } from "./prompt";
@@ -126,6 +133,7 @@ interface CommandFailure {
   readonly head: string;
   readonly projectId: string;
   readonly error: string | undefined;
+  readonly anchors: readonly string[];
 }
 
 function projectDirectory(
@@ -454,6 +462,7 @@ async function gatedToolRows(
   projectId: string,
   lookup: ToolLookup,
   gate: ToolGate,
+  alreadyShown: ReadonlySet<string>,
 ): Promise<ToolCandidate[]> {
   const { toolCandidates } = await import("./search.js");
   const candidates = toolCandidates(opened.db, {
@@ -462,7 +471,7 @@ async function gatedToolRows(
     keywordSignal: gate.keywordSignal,
     now: scope.now,
   });
-  return selectToolMemories(candidates, gate, alreadyInjected(opened, scope));
+  return selectToolMemories(candidates, gate, alreadyShown);
 }
 
 async function toolRecall(
@@ -476,7 +485,14 @@ async function toolRecall(
   }
   return injectAndRecord(opened, scope, {
     event: "PreToolUse",
-    rows: await gatedToolRows(opened, scope, projectId, lookup, TOOL_GATE),
+    rows: await gatedToolRows(
+      opened,
+      scope,
+      projectId,
+      lookup,
+      TOOL_GATE,
+      alreadyInjected(opened, scope),
+    ),
     budgetTokens: scope.config.pretoolBudgetTokens,
   });
 }
@@ -608,11 +624,20 @@ async function failureRecall(
   failure: CommandFailure,
 ): Promise<string> {
   const lookup =
-    failure.error === undefined ? undefined : failureLookup(failureSignature(failure.error));
+    failure.error === undefined
+      ? undefined
+      : failureLookup(failureSignature(failure.error), failure.anchors);
   if (lookup === undefined) {
     return recordAbstention(opened, scope, "PostToolUseFailure");
   }
-  const rows = await gatedToolRows(opened, scope, failure.projectId, lookup, FAILURE_GATE);
+  const rows = await gatedToolRows(
+    opened,
+    scope,
+    failure.projectId,
+    lookup,
+    FAILURE_GATE,
+    idsShownForFailure(opened.db, { sessionId: failure.sessionId, now: scope.now }),
+  );
   const injection = renderInjection(
     rows,
     scope.config.pretoolBudgetTokens,
@@ -635,6 +660,7 @@ function failedToolText(scope: HookScope, action: CommandFailedAction): Promise<
     head,
     projectId: recallLocation(scope, scope.eventCwd).projectId,
     error: action.error,
+    anchors: failedCommandAnchors(action.toolInput),
   };
   return withDatabase(scope.config, async (opened) => {
     recordCommandFailure(opened.db, { sessionId, head, at: scope.now });
