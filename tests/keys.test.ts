@@ -222,6 +222,7 @@ describe("commandHead", () => {
     { command: "case $x in a) npm test;; *) ;; esac", head: "npm test" },
     { command: "case $x in\n (a|'b c') npm test;& # next\n *)\n ;;\nesac", head: "npm test" },
     { command: "case $(uname -s) in Linux) npm test;; esac", head: "npm test" },
+    { command: "v=$(case $x in a) ls;; esac) npm test", head: "npm test" },
     { command: 'echo ";; a)"', head: "echo ;; a)" },
     { command: "for f in a b", head: undefined },
     { command: "# note", head: undefined },
@@ -236,6 +237,8 @@ describe("commandHead", () => {
     { input: "40,000 × do time", command: "do time ".repeat(40_000) },
     { input: "40,000 case headers without in", command: "case a ".repeat(40_000) },
     { input: "an arm end before 100,000 spaces", command: `;;${" ".repeat(100_000)}` },
+    { input: "40,000 arm ends in one comment", command: `ls ${";;#".repeat(40_000)}` },
+    { input: "40,000 comment lines in a quote", command: `ls '${"\n#;;".repeat(40_000)}` },
   ])("stays linear on long input: $input", ({ command }) => {
     const started = performance.now();
     commandHead({ command });
