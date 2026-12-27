@@ -691,7 +691,7 @@ describe("PostToolUseFailure recall", () => {
     { field: "not a string", error: { message: "Cannot find module 'express'" } },
   ])("keeps the capture signal and abstains when error is $field", async ({ error }) => {
     const env = freshEnv();
-    seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express"] }]);
+    seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express", "node server.js"] }]);
 
     const result = await failure(env, {
       sessionId: "nfr2-session",
