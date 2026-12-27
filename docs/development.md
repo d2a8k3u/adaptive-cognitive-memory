@@ -12,7 +12,7 @@
 | Database schema and queries | `src/db/` |
 | Bundled skills | `skills/memory/`, `skills/memory-curate/`, `skills/memory-anchor/` |
 | Plugin manifest and options | `.claude-plugin/plugin.json` |
-| Tests and the host-boundary eval | `tests/`, `tests/eval/`, fixtures in `tests/fixtures/` |
+| Tests and the host-boundary eval | `tests/`, `tests/eval/` (the replay in `tests/eval/replay/`), fixtures in `tests/fixtures/` |
 | Real-session eval | `evals/` |
 | Build output, committed and shipped | `dist/` |
 
@@ -24,6 +24,7 @@ npm run build        # tsc → dist/ (commit the result: dist ships with the plu
 npm run check        # tsc + biome + vitest run
 npm run eval         # retrieval and capture evaluation at the host boundary
 npm run eval:fit     # refit the prompt recall gate on the calibration split
+npm run replay       # compare two builds on your own past sessions (see Evaluation, needs variables)
 ```
 
 `npm run check` runs what CI runs before the build: strict `tsc`, the `biome` lint and format gate (warnings are errors) and the full vitest suite. The first test run downloads the embedding model (about 120 MB) from Hugging Face and needs a network connection; later runs work offline.

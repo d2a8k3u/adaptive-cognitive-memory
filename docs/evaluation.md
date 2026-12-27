@@ -91,6 +91,79 @@ The [real-session eval](development.md#real-session-eval) runs Claude Code 2.1.3
 | `capture-correction`, `capture-remember`, `capture-resolution`, `store-conflict-supersede`, `neutral-no-checkpoint` | Sonnet | 10/10 runs passed |
 | `content-free-silent`, `cross-project-no-leak` | Haiku | 4/4 runs passed |
 
+## Replay of past recall
+
+`npm run replay` shows what a recall change would have done in your own past Claude Code sessions, before you ship it. It replays them through an old and a new build of the plugin and compares what each one shows.
+
+### Run it
+
+1. Run `npm test` once. It downloads the embedding model that the replay uses.
+2. Take a consistent copy of your store. `<store>` is your `memory.sqlite` (see [Layout](storage.md#layout)) and `<copy>` a new file outside every data directory:
+
+   ```bash
+   sqlite3 "<store>" ".backup '<copy>'"
+   ```
+
+3. Run the replay from the clone:
+
+   ```bash
+   REPLAY_STORE="<copy>" REPLAY_OLD="<commit>" REPLAY_TRANSCRIPTS="$HOME/.claude/projects" npm run replay
+   ```
+
+| Variable | Value | Default |
+|---|---|---|
+| `REPLAY_STORE` | the copy. A live store, a file in a live data directory and a copy with a non-empty `-wal` file beside it are refused. | required |
+| `REPLAY_OLD` | the old build: a commit of this clone, whose committed `dist/` is used | required |
+| `REPLAY_NEW` | the new build, as a commit | your working tree, which the command builds first |
+| `REPLAY_TRANSCRIPTS` | the `projects` folder of every Claude Code profile you work in, separated by `:` | required |
+| `REPLAY_FROM` | where the replayed window starts, a UTC time such as `2026-12-10T00:00:00Z` | `2026-12-10T00:00:00.000Z` |
+
+The window ends with the newest injection, recall event or verdict in the copy. A session is skipped when it started before the window, its project folder is gone or only its subagent transcripts are left. The run stops when the copy has a newer database schema than one of the builds can open, when more than 1% of the events of one type fail, or after one hour.
+
+The results land in `eval-results/replay/`: `report.md`, `manifest.json`, `labels.md` and `labels-draw.json`.
+
+### Read the report
+
+"Before values" answers six questions about the old build and the store, such as whether recall stays silent when it should and whether the checkpoint leads to a lesson. A value that cannot be computed says `not measured` and why.
+
+"Old build against new build" counts the lines and repeated lines per event type. Then it sorts each pair of one memory and one session into a row:
+
+| Row | Meaning |
+|---|---|
+| Used, kept or lost | Claude marked the memory used. The new build still shows it, or no longer does. Check the lost ones first; the report lists them. |
+| Not applicable, kept or gone | Claude marked it not applicable. Gone means the new build drops that noise. |
+| Wrong, kept or gone | Claude marked it wrong. |
+| No verdict, kept or gone | Claude gave no verdict. |
+| Only in the new build | The old build never showed it. With or without a verdict from the real session. |
+| Kept, first shown at another event | Both builds show it, first at different moments. These pairs are also in the kept rows. |
+
+The report gives no single score. A verdict is Claude's own opinion, a build that shows less raises the used share by itself, and a line only the new build shows has no verdict of its own.
+
+"How well the old build matches the past" gives the share of recorded lines that the old build shows again at the same event. It tells you how closely the replay reconstructs your sessions; it is not a pass mark. Where the share is low, trust the comparison for that event type less. An old build other than the one your sessions ran lowers it too.
+
+### Label the moments
+
+The first run writes `labels.md`: up to 36 moments from your sessions, each with memories that the old build showed there or that a search found. Times are UTC.
+
+- Change `[ ]` to `[x]` for every memory Claude should have known at that moment.
+- Tick "nothing needed here" alone when no memory would have helped.
+- Tick "something else was missing" when a memory that is not listed would have helped. It can stand beside ticked memories.
+- A moment with nothing ticked counts as not judged. You may delete it with its heading. Keep the other headings and the memory ids as they are.
+
+Run the same command again to score your ticks. The report then says in how many judged moments each build misses a needed memory. The replay never overwrites `labels.md`, so your ticks survive every run. Keep `labels-draw.json` beside it. Score against the same copy and `REPLAY_FROM`, or moments that are no longer replayed drop out of the score. To draw a new sheet, delete `labels.md`.
+
+### Limits
+
+- Work done after you took the copy is not replayed.
+- Both builds match against today's texts and anchors, because the store overwrites earlier versions.
+- The transcripts hold no session start after a compaction, so recall at that moment is not measured.
+- Claude Code deletes transcripts after 30 days by default ([`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays)), so older sessions cannot be replayed.
+- Codex and OpenCode sessions are not replayed.
+
+### Privacy
+
+`labels.md` holds your prompts, commands, error texts, folder names and memory abstracts. Secrets that the redaction rules recognise are masked and the rest of the text is not, so do not share it. It stays in `eval-results/`, which git ignores, and the run refuses an output folder that git would track. `report.md` holds counts, memory ids and input and build identifiers, with no prompt, command or memory text. `manifest.json` lists session ids. Your store copy holds every memory; delete it when you are done.
+
 ## Rerun the evaluation
 
 ```bash
