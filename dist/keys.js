@@ -85,6 +85,14 @@ const WORDS_BEFORE_COMMAND = new Set([
 ]);
 const CASE_START = "case";
 const CASE_SUBJECT_END = "in";
+const MAX_CASE_SUBJECT_LENGTH = 200;
+const QUOTED_TEXT = /"[^"]*"|'[^']*'/.source;
+const CASE_HEADER = String.raw `(?<![^\s;&|(])${CASE_START}\s[^\n]{0,${MAX_CASE_SUBJECT_LENGTH}}?\s${CASE_SUBJECT_END}(?=[\s(])`;
+const CASE_ARM_END = /;(?:;&?|&)/.source;
+const BLANKS_AND_COMMENT_LINES = String.raw `(?:\s|#.*\n)*`;
+const PATTERN_WORD = String.raw `(?:${QUOTED_TEXT}|[^\s"'()|;&])+`;
+const PATTERN_LIST = String.raw `(?:\([ \t]*)?${PATTERN_WORD}(?:[ \t]*\|[ \t]*${PATTERN_WORD})*[ \t]*\)`;
+const QUOTED_TEXT_OR_CASE_ARM = new RegExp(String.raw `(?<quoted>${QUOTED_TEXT})|(?<lead>(?:${CASE_HEADER}|${CASE_ARM_END})${BLANKS_AND_COMMENT_LINES})(?!esac\b)${PATTERN_LIST}`, "g");
 const FUNCTION_START = "function";
 const FUNCTION_PARENTHESES = "()";
 const WHITESPACE = /\s/;
@@ -279,6 +287,9 @@ function withoutCommentLines(command) {
     });
     return lines.join(NEWLINE);
 }
+function withoutCasePatterns(script) {
+    return script.replace(QUOTED_TEXT_OR_CASE_ARM, "$<quoted>$<lead>");
+}
 function indexAfterShellWord(words, start) {
     const word = words[start];
     if (word === undefined) {
@@ -297,8 +308,7 @@ function indexAfterShellWord(words, start) {
     if (word === FUNCTION_START || words[start + 1] === FUNCTION_PARENTHESES) {
         return start + 2;
     }
-    const isCaseLabel = word.endsWith(")") && !word.includes("(") && start + 1 < words.length;
-    return isCaseLabel || word.endsWith(FUNCTION_PARENTHESES) ? start + 1 : start;
+    return word.endsWith(FUNCTION_PARENTHESES) ? start + 1 : start;
 }
 function withoutShellWords(words) {
     let previous = -1;
@@ -487,7 +497,7 @@ function commandHead(toolInput) {
         return undefined;
     }
     const script = withoutCommentLines(withoutHeredocBodies(command)).replaceAll(LINE_CONTINUATION, " ");
-    const producer = shellPipelines(script)
+    const producer = shellPipelines(withoutCasePatterns(script))
         .map(([first]) => withoutWrappers(withoutShellWords(first ?? [])))
         .filter(([word]) => word !== undefined && !NAVIGATION_COMMANDS.has(word))
         .at(-1);

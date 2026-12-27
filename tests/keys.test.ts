@@ -217,6 +217,12 @@ describe("commandHead", () => {
     { command: "# don't stop\nnpm test", head: "npm test" },
     { command: 'python3 -c "\n# it\nprint(1)\n# end"\nmake', head: "make" },
     { command: "if x; then # note\n npm test\nfi", head: "npm test" },
+    { command: "case $x in a|b) npm test;; esac", head: "npm test" },
+    { command: 'case "$x" in\n *.ts | *.js) npm test ;;\nesac', head: "npm test" },
+    { command: "case $x in a) npm test;; *) ;; esac", head: "npm test" },
+    { command: "case $x in\n (a|'b c') npm test;& # next\n *)\n ;;\nesac", head: "npm test" },
+    { command: "case $(uname -s) in Linux) npm test;; esac", head: "npm test" },
+    { command: 'echo ";; a)"', head: "echo ;; a)" },
     { command: "for f in a b", head: undefined },
     { command: "# note", head: undefined },
     { command: "cd x", head: undefined },
@@ -228,6 +234,8 @@ describe("commandHead", () => {
     { input: "100,000 lines <<A without an end", command: "<<A\n".repeat(100_000) },
     { input: "40,000 × do", command: "do ".repeat(40_000) },
     { input: "40,000 × do time", command: "do time ".repeat(40_000) },
+    { input: "40,000 case headers without in", command: "case a ".repeat(40_000) },
+    { input: "an arm end before 100,000 spaces", command: `;;${" ".repeat(100_000)}` },
   ])("stays linear on long input: $input", ({ command }) => {
     const started = performance.now();
     commandHead({ command });
