@@ -325,6 +325,27 @@ describe("replay run", () => {
     ]);
   });
 
+  it("counts repeats in a subagent apart from one in the main session", async () => {
+    const inMain = `${MARKER} migrate`;
+    const inSubagent = [`${MARKER} audit`, `${MARKER} lint`] as const;
+    const run = fixture((store, projectId) => {
+      const seeded = seedStore(store, projectId);
+      for (const command of [inMain, ...inSubagent]) {
+        addMemory(store, { projectId, kind: "constraint", anchors: [command] });
+      }
+      return seeded;
+    });
+    run.append(
+      bash("09:05:00", inMain),
+      { ...bash("09:06:00", inSubagent[0]), isSidechain: true },
+      { ...bash("09:07:00", inSubagent[1]), isSidechain: true },
+    );
+
+    await replayed(run);
+
+    expect(cells(output(run, "report.md"), "PreToolUse")).toEqual(["4", "4", "3", "3", "2", "2"]);
+  });
+
   it("matches recorded lines on the recorded context, not on what the replay showed before", async () => {
     const run = fixture();
     run.append(bash("09:01:30", DEPLOY));
