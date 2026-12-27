@@ -415,7 +415,7 @@ describe("hooks continuous capture", () => {
     expect(continuing).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(first.stderr).toBe("");
     expect(injectedContext(first, "Stop")).toBe(
-      "Memory checkpoint: you resolved a failing `pytest` — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish.",
+      "Memory checkpoint: you resolved a failing `pytest` — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish. For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.",
     );
     expect(second).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(sessionSignals(config, "session-stop")).toEqual([

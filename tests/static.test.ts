@@ -299,6 +299,18 @@ describe("recall docs", () => {
     expect(skill).toContain("a command head alone never recalls it");
   });
 
+  it("skill says to save the correct call after a failed command, anchored on that command", () => {
+    const skill = readFileSync(join(process.cwd(), "skills", "memory", "SKILL.md"), "utf8");
+
+    expect(skill).toContain(
+      "| A command failed and you found the call that works | What you expected, what happened, why, and the correct call for next time. Anchor it on that command. |",
+    );
+    expect(skill).toContain(
+      "for a failed command store what you expected, what happened, why and the correct call for next time, or say there is none, then finish.",
+    );
+    expect(skill).toContain("Not the fix itself.");
+  });
+
   it("recall doc branch-aware section names the ticket row cap from its owner, the exact match and the unchanged no-ticket start", () => {
     const section = markdownSection(recall, "## Branch-aware session start").join("\n");
 

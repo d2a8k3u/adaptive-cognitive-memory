@@ -19,6 +19,7 @@ One local database serves every project. Hook recall and `memory_search` surface
 | The user asks you to remember something | That fact or rule, now. |
 | You inferred a non-obvious project convention | The convention and the evidence for it. |
 | You solved a problem | The reasoning a future session cannot read from the diff: why this approach, what was rejected, which constraint forced it. Not the fix itself. |
+| A command failed and you found the call that works | What you expected, what happened, why, and the correct call for next time. Anchor it on that command. |
 
 Rules for every memory:
 
@@ -28,7 +29,7 @@ Rules for every memory:
 - `questions`: 3–6 short prompts a user would type when this memory matters — the task or the symptom, not the answer (`How do I run the billing tests?`, `pytest fails with too many connections`). Write them in English and in the language the user writes in. Recall compares every prompt with each question, so they are how a memory is found in any language.
 - Do not ask the user before saving. Do not store agent, task or system text: write the lesson in your own words.
 
-The hooks never store anything and never flag a correction or a remember request: notice those yourself, in any language, and store them right away. After a failing command later passed, the Stop hook returns a memory checkpoint when you finish the turn without a store: store the durable lesson, or say there is none, then finish.
+The hooks never store anything and never flag a correction or a remember request: notice those yourself, in any language, and store them right away. After a failing command later passed, the Stop hook returns a memory checkpoint when you finish the turn without a store: for a failed command store what you expected, what happened, why and the correct call for next time, or say there is none, then finish.
 
 ## Acting on recall
 

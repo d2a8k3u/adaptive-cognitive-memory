@@ -36,6 +36,7 @@ const FAILURE_SESSION = "golden-failure";
 const REPEAT_SESSION = "golden-repeat";
 const STOP_SESSION = "golden-stop";
 const QUIET_SESSION = "golden-quiet";
+const CHECKPOINT_SCENARIO = "Stop open signals";
 const HIT_PROMPT = "how do we deploy blue green here";
 const CAPTURED_COMMAND = "zzgolden build --all";
 const CAPTURED_ERROR = "Exit code 2\nbuild failed";
@@ -254,7 +255,7 @@ const SCENARIOS: readonly Scenario[] = [
     input: failure(REPEAT_SESSION, SERVER_COMMAND, MISSING_MODULE_ERROR, false),
     injects: false,
   },
-  { name: "Stop open signals", input: stop(STOP_SESSION, false), injects: true },
+  { name: CHECKPOINT_SCENARIO, input: stop(STOP_SESSION, false), injects: true },
   { name: "Stop active", input: stop(STOP_SESSION, true), injects: false },
   { name: "Stop none", input: stop(QUIET_SESSION, false), injects: false },
 ];
@@ -397,6 +398,23 @@ afterAll(() => {
   rmSync(GOLDEN_CACHE, { recursive: true, force: true });
 });
 
+interface CheckpointOutput {
+  readonly hookSpecificOutput: { readonly additionalContext: string };
+}
+
+function withCorrectCallRequest(baselineStdout: string): string {
+  const baseline = JSON.parse(baselineStdout) as CheckpointOutput;
+  const { hookSpecificOutput } = baseline;
+  const additionalContext = `${hookSpecificOutput.additionalContext} For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.`;
+  return `${JSON.stringify({ ...baseline, hookSpecificOutput: { ...hookSpecificOutput, additionalContext } })}\n`;
+}
+
+function plannedStdout(baselineStdout: string, scenario: Scenario): string {
+  return scenario.name === CHECKPOINT_SCENARIO
+    ? withCorrectCallRequest(baselineStdout)
+    : baselineStdout;
+}
+
 describe("Claude output after the store move matches the baseline engine (TD-8)", () => {
   it.each(SCENARIOS)(
     "$name",
@@ -418,7 +436,7 @@ describe("Claude output after the store move matches the baseline engine (TD-8)"
       ]);
 
       expectBaselineShape(baseline, scenario);
-      expect(current.stdout).toBe(baseline.stdout);
+      expect(current.stdout).toBe(plannedStdout(baseline.stdout, scenario));
       expect(current.stderr).toBe(baseline.stderr);
       expect(current.code).toBe(baseline.code);
     },
@@ -458,7 +476,7 @@ describe("Claude output before the store move matches the baseline engine, plus 
               baseline.stdout,
               storeNotice({ kind: "legacy", legacyDir }, home.sharedDataDir),
             )
-          : baseline.stdout;
+          : plannedStdout(baseline.stdout, scenario);
       expect(current.stdout).toBe(expectedStdout);
       expect(current.stderr).toBe(baseline.stderr);
       expect(current.code).toBe(baseline.code);
