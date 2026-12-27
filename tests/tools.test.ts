@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/cfg";
 import { type OpenedDb, openDatabase } from "../src/db/database";
+import { recordRecallEvent } from "../src/db/events";
 import { type MemoryEnv, store } from "../src/db/memories";
 import type { InstructionSources } from "../src/instructions";
 import { targetLookup } from "../src/keys";
@@ -1122,6 +1123,21 @@ describe("tools", () => {
         },
       });
       expect(corrected).toEqual({ id: expect.any(String), action: "created" });
+    });
+
+    it("does not count a prompt as a tool call", async () => {
+      const deps = openDeps();
+      recordToolCalls(deps.env.db, { calls: 999, matching: 999, anchor: "git" });
+      recordRecallEvent(deps.env.db, {
+        sessionId: "session-history",
+        event: "UserPromptSubmit",
+        at: "2026-12-01T10:00:00.000Z",
+        injected: 0,
+      });
+
+      const accepted = await memoryStore(deps, storeArgs({ anchors: ["git"] }));
+
+      expect(accepted).toEqual({ id: expect.any(String), action: "created" });
     });
 
     it("does not check what writes no row", async () => {
