@@ -365,7 +365,7 @@ const ROW_HANDLERS: ReadonlyMap<unknown, (collected: Collected, dated: DatedRow)
   ],
 );
 
-function byTimeThenKey(left: ReplayEvent, right: ReplayEvent): number {
+export function byTimeThenKey(left: ReplayEvent, right: ReplayEvent): number {
   if (left.at !== right.at) {
     return left.at < right.at ? -1 : 1;
   }
