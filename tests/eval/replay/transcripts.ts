@@ -289,6 +289,10 @@ function addToolCall(collected: Collected, dated: DatedRow, block: JsonRecord): 
   }
 }
 
+function namesCommand(input: unknown): boolean {
+  return stringField(fieldOf(input, "command")) !== undefined;
+}
+
 function addToolResult(collected: Collected, dated: DatedRow, block: JsonRecord): void {
   const toolUseId = stringField(block.tool_use_id);
   if (toolUseId === undefined) {
@@ -314,7 +318,7 @@ function addToolResult(collected: Collected, dated: DatedRow, block: JsonRecord)
   const { executedInput, toolUseResult } = dated.row;
   const input = {
     tool_name: BASH_TOOL,
-    tool_input: isRecord(executedInput) ? reducedInput(executedInput) : call.input,
+    tool_input: namesCommand(executedInput) ? reducedInput(executedInput) : call.input,
     error,
     is_interrupt: fieldOf(toolUseResult, "interrupted") === true,
   };
@@ -379,19 +383,25 @@ async function* rowsUntil(
 ): AsyncGenerator<TimedRow> {
   let currentFile: number | undefined;
   let undated: RowCounters = { damagedRows: 0, unknownRows: 0 };
+  let pastEnd = false;
   for await (const { file, subagent, row } of rows) {
     if (file !== currentFile) {
       currentFile = file;
       undated = { damagedRows: 0, unknownRows: 0 };
+      pastEnd = false;
     }
     const at = row === undefined ? undefined : rowTime(row);
     if (row === undefined) {
       undated.damagedRows += 1;
     } else if (at === undefined) {
       undated.unknownRows += 1;
-    } else if (at <= to) {
-      stats.damagedRows += undated.damagedRows;
-      stats.unknownRows += undated.unknownRows;
+    } else if (at > to) {
+      pastEnd = true;
+    } else {
+      if (!pastEnd) {
+        stats.damagedRows += undated.damagedRows;
+        stats.unknownRows += undated.unknownRows;
+      }
       undated = { damagedRows: 0, unknownRows: 0 };
       yield { row, at, subagent };
     }

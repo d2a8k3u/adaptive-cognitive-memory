@@ -291,6 +291,17 @@ describe("collectEvents", () => {
     ]);
   });
 
+  it("keeps the called command when the executed input names none", async () => {
+    const { events } = await collect(
+      call("08:00:00", "call-1", "Bash", { command: "npm run build" }),
+      result("08:00:01", "call-1", "Exit code 2\nboom", true, { executedInput: { sources: [] } }),
+    );
+    expect(events.map(({ event, input }) => [event, input.tool_input])).toEqual([
+      ["PreToolUse", { command: "npm run build" }],
+      ["PostToolUseFailure", { command: "npm run build" }],
+    ]);
+  });
+
   it("gives every event a stable key and counts a repeated row once", async () => {
     const bash = call("08:00:00", "call-1", "Bash", { command: "ls" });
     const { events } = await collect(bash, bash);
@@ -509,6 +520,18 @@ describe("collectEvents", () => {
     ]);
     expect(expected.stats).toEqual({ damagedRows: 1, unknownRows: 1 });
     expect(await collectEvents(readTranscriptRows([after], WINDOW.from), WINDOW)).toEqual(expected);
+  });
+
+  it("counts no undated row once a file has passed the end of the window", async () => {
+    const late = "2026-12-20T00:00:00.001Z";
+    const { stats } = await collect(
+      prompt("08:00:00", "kept"),
+      { type: "summary" },
+      row("attachment", late),
+      { type: "summary" },
+      row("attachment", "08:00:01"),
+    );
+    expect(stats).toEqual({ damagedRows: 0, unknownRows: 0 });
   });
 
   it.each([

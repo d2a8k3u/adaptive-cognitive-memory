@@ -79,6 +79,11 @@ export interface Label {
   readonly somethingMissing: boolean;
 }
 
+export interface OpenedSheet {
+  readonly draw: LabelDraw;
+  readonly labels: readonly Label[];
+}
+
 interface OpenMoment {
   readonly moment: DrawnMoment;
   readonly answers: Map<string, boolean>;
@@ -380,22 +385,31 @@ function parseDraw(text: string): LabelDraw {
   };
 }
 
+export function readSheet(outputDir: string): OpenedSheet | undefined {
+  const sheetPath = join(outputDir, SHEET_FILE);
+  const drawPath = join(outputDir, DRAW_FILE);
+  if (!existsSync(sheetPath)) {
+    return undefined;
+  }
+  if (!existsSync(drawPath)) {
+    throw new Error(`${DRAW_FILE} is missing beside ${SHEET_FILE}, so its ticks cannot be read`);
+  }
+  const draw = parseDraw(readFileSync(drawPath, "utf8"));
+  return { draw, labels: parseSheet(readFileSync(sheetPath, "utf8"), draw) };
+}
+
 export function openSheet(
   outputDir: string,
   create: () => { draw: LabelDraw; sheet: string },
-): { draw: LabelDraw; labels: Label[] } {
-  const sheetPath = join(outputDir, SHEET_FILE);
-  const drawPath = join(outputDir, DRAW_FILE);
-  if (existsSync(sheetPath)) {
-    if (!existsSync(drawPath)) {
-      throw new Error(`${DRAW_FILE} is missing beside ${SHEET_FILE}, so its ticks cannot be read`);
-    }
-    const draw = parseDraw(readFileSync(drawPath, "utf8"));
-    return { draw, labels: parseSheet(readFileSync(sheetPath, "utf8"), draw) };
+): OpenedSheet {
+  const known = readSheet(outputDir);
+  if (known !== undefined) {
+    return known;
   }
   const { draw, sheet } = create();
+  const drawPath = join(outputDir, DRAW_FILE);
   rmSync(drawPath, { force: true });
   writeFileSync(drawPath, `${JSON.stringify(draw, null, 2)}\n`, NEW_OWNER_ONLY_FILE);
-  writeFileSync(sheetPath, sheet, NEW_OWNER_ONLY_FILE);
+  writeFileSync(join(outputDir, SHEET_FILE), sheet, NEW_OWNER_ONLY_FILE);
   return { draw, labels: [] };
 }

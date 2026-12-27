@@ -1,8 +1,10 @@
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate as eventLoopTurn } from "node:timers/promises";
 import { DB_FILENAME } from "../../../src/cfg";
 import type { OpenedDb } from "../../../src/db/database";
 import type { RecallEventName } from "../../../src/db/events";
+import { fieldOf, stringField } from "../../../src/hosts/request";
 import { armEnv, type Engine } from "./engine";
 import {
   applyOp,
@@ -58,6 +60,7 @@ const JOIN_DISTANCE_MAX_MS = 60_000;
 const FAILED_EVENTS_MAX_PERCENT = 1;
 const DEGRADED_CLASS = "Degraded";
 const SCHEMA_TOO_NEW_CLASS = "SchemaTooNewError";
+const SYSTEM_ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
 const WORK_FOLDER_PREFIX = "work-";
 const PASS_FOLDER_PREFIX = "pass-";
 const OWNER_ONLY_DIR_MODE = 0o700;
@@ -173,6 +176,12 @@ function errorClassName(error: unknown): string {
   return error instanceof Error ? error.constructor.name : typeof error;
 }
 
+function failureClass(error: unknown): string {
+  const className = errorClassName(error);
+  const code = stringField(fieldOf(error, "code"));
+  return code !== undefined && SYSTEM_ERROR_CODE.test(code) ? `${className} ${code}` : className;
+}
+
 function openArmStore(engine: Engine, env: NodeJS.ProcessEnv, distDir: string): OpenedDb {
   try {
     return engine.openStore(env);
@@ -226,7 +235,7 @@ async function fireEvent(
     const { ids, degraded } = await engine.fire(event, env);
     return degraded ? { outcome: "failed", className: DEGRADED_CLASS } : { outcome: "shown", ids };
   } catch (error) {
-    return { outcome: "failed", className: errorClassName(error) };
+    return { outcome: "failed", className: failureClass(error) };
   }
 }
 
@@ -289,6 +298,7 @@ async function replayOnCopy(
     if (type === "SessionStart") {
       contextStarts.set(sessionId, at);
     }
+    await eventLoopTurn();
     await beforeEvent?.(event, store);
     const fired = await fireEvent(engine, event, envOf(event.projectDir));
     if (mode === "recorded") {

@@ -1,0 +1,450 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { DB_FILENAME } from "../../../src/cfg";
+import type { OpenedDb } from "../../../src/db/database";
+import type { RecallEventName } from "../../../src/db/events";
+import { recordInjections, recordReceipt } from "../../../src/db/injections";
+import { resolveProjectId } from "../../../src/ids";
+import type { FeedbackVerdict } from "../../../src/lifecycle";
+import type { MemoryKind } from "../../../src/policy";
+import type { JsonRecord } from "../narrow";
+import { REPO_ROOT, RESULTS_DIR } from "../provenance";
+import { replayConfig } from "./config";
+import type { ReplayConfig } from "./model";
+import { runReplay } from "./replay";
+import { addMemory, openFixtureStore } from "./store-fixture";
+
+const MARKER = "zzprivate";
+const DEPLOY = `${MARKER} deploy`;
+const FROM = "2026-12-10T00:00:00.000Z";
+const SESSION = "s1";
+const OUR_HOOK = 'node "$CLAUDE_PLUGIN_ROOT/dist/hooks.js"';
+const DIST = { kind: "dist", dir: join(REPO_ROOT, "dist") } as const;
+const REAL_OUTPUT = join(RESULTS_DIR, "replay");
+const UNREADABLE = 0o000;
+
+const temporary: string[] = [];
+
+afterEach(() => {
+  for (const dir of temporary.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function clock(time: string): string {
+  return `2026-12-14T${time}.000Z`;
+}
+
+function row(type: string, time: string, fields: JsonRecord): JsonRecord {
+  return {
+    type,
+    sessionId: SESSION,
+    timestamp: clock(time),
+    uuid: `${type}-${time}`,
+    isSidechain: false,
+    ...fields,
+  };
+}
+
+function start(time: string): JsonRecord {
+  return row("attachment", time, {
+    attachment: {
+      type: "hook_success",
+      hookEvent: "SessionStart",
+      hookName: "SessionStart:startup",
+      command: OUR_HOOK,
+      stdout: "",
+      toolUseID: `start-${time}`,
+    },
+  });
+}
+
+function prompt(time: string, content: string): JsonRecord {
+  return row("user", time, { message: { content }, promptId: `prompt-${time}` });
+}
+
+function bash(time: string, command: string): JsonRecord {
+  return row("assistant", time, {
+    message: {
+      content: [{ type: "tool_use", id: `call-${time}`, name: "Bash", input: { command } }],
+    },
+  });
+}
+
+function failure(time: string, callTime: string): JsonRecord {
+  return row("user", time, {
+    message: {
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: `call-${callTime}`,
+          is_error: true,
+          content: `Exit code 1\n${MARKER} is not reachable`,
+        },
+      ],
+    },
+  });
+}
+
+interface Fixture {
+  readonly config: ReplayConfig;
+  readonly outputDir: string;
+  readonly transcripts: string;
+  readonly deployMemory: string;
+  append(...rows: readonly (JsonRecord | string)[]): void;
+  addSession(sessionId: string, ...rows: readonly JsonRecord[]): void;
+}
+
+function recordRecall(
+  { db }: OpenedDb,
+  sessionId: string,
+  event: RecallEventName,
+  time: string,
+): void {
+  db.prepare("INSERT INTO recall_events (session_id, event, at, injected) VALUES (?, ?, ?, 1)").run(
+    sessionId,
+    event,
+    time,
+  );
+}
+
+function seedStore(store: OpenedDb, projectId: string): { deployMemory: string } {
+  const remember = (kind: MemoryKind, text: string, anchors: readonly string[] = []) => {
+    const id = addMemory(store, { projectId, kind, anchors });
+    store.db
+      .prepare(
+        "UPDATE memories SET title = @text, abstract = @text, content = @text WHERE id = @id",
+      )
+      .run({ id, text: `${MARKER} ${text}` });
+    return id;
+  };
+  const judge = (memoryId: string, verdict: FeedbackVerdict) => {
+    store.db
+      .prepare("INSERT INTO verdicts (session_id, memory_id, verdict, at) VALUES (?, ?, ?, ?)")
+      .run(SESSION, memoryId, verdict, clock("09:08:00"));
+  };
+  const startMemory = remember("constraint", "never skip the staging check");
+  const deployMemory = remember("procedure", "export the token first", [DEPLOY]);
+  recordReceipt(store, SESSION, clock("09:00:00"));
+  recordInjections(store, {
+    sessionId: SESSION,
+    event: "SessionStart",
+    at: clock("09:00:00"),
+    memoryIds: [startMemory],
+  });
+  recordInjections(store, {
+    sessionId: SESSION,
+    event: "PreToolUse",
+    at: clock("09:02:00"),
+    memoryIds: [deployMemory],
+  });
+  judge(startMemory, "not_applicable");
+  judge(deployMemory, "used");
+  recordRecall(store, SESSION, "SessionStart", clock("09:00:00"));
+  recordRecall(store, SESSION, "PreToolUse", clock("09:02:00"));
+  recordRecall(store, SESSION, "PreToolUse", clock("09:10:00"));
+  return { deployMemory };
+}
+
+function tempRoot(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "acm-replay-run-")));
+  temporary.push(root);
+  return root;
+}
+
+function newOutputDir(): string {
+  mkdirSync(RESULTS_DIR, { recursive: true });
+  const parent = mkdtempSync(join(RESULTS_DIR, "replay-test-"));
+  temporary.push(parent);
+  return join(parent, "replay");
+}
+
+function fixture(
+  seed: (store: OpenedDb, projectId: string) => { deployMemory: string } = seedStore,
+): Fixture {
+  const root = tempRoot();
+  const projectDir = join(root, `${MARKER}-project`);
+  const storeDir = join(root, "copy");
+  const transcripts = join(root, "profile", "projects");
+  for (const dir of [projectDir, storeDir, transcripts]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const store = openFixtureStore(storeDir);
+  let seeded: { deployMemory: string };
+  try {
+    seeded = seed(store, resolveProjectId(projectDir));
+  } finally {
+    store.db.close();
+  }
+  const write = (sessionId: string, rows: readonly (JsonRecord | string)[]) => {
+    const lines = rows.map((line) =>
+      typeof line === "string"
+        ? line
+        : JSON.stringify({ cwd: projectDir, gitBranch: `feat/${MARKER}`, ...line, sessionId }),
+    );
+    appendFileSync(join(transcripts, `${sessionId}.jsonl`), `${lines.join("\n")}\n`);
+  };
+  write(SESSION, [
+    start("09:00:00"),
+    prompt("09:01:00", `${MARKER} please ship the release`),
+    bash("09:02:00", DEPLOY),
+    failure("09:03:00", "09:02:00"),
+    `{"type":"user","message":"${MARKER} damaged`,
+    bash("09:04:00", `${MARKER} status`),
+  ]);
+  return {
+    config: {
+      store: join(storeDir, DB_FILENAME),
+      old: DIST,
+      new: DIST,
+      transcripts: [transcripts],
+      from: FROM,
+    },
+    outputDir: newOutputDir(),
+    transcripts,
+    deployMemory: seeded.deployMemory,
+    append: (...rows) => write(SESSION, rows),
+    addSession: (sessionId, ...rows) => write(sessionId, rows),
+  };
+}
+
+async function replayed({ config, outputDir }: Fixture): Promise<string[]> {
+  const lines: string[] = [];
+  await runReplay(config, outputDir, (line) => lines.push(line));
+  return lines;
+}
+
+function output({ outputDir }: Fixture, name: string): string {
+  return readFileSync(join(outputDir, name), "utf8");
+}
+
+function sha256(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function folderState(dir: string): unknown {
+  return existsSync(dir)
+    ? readdirSync(dir)
+        .sort()
+        .map((name) => [name, statSync(join(dir, name)).mtimeMs])
+    : undefined;
+}
+
+function cells(report: string, label: string): string[] {
+  const line = report.split("\n").find((candidate) => candidate.startsWith(`| ${label} |`));
+  return (line ?? "")
+    .split("|")
+    .slice(2, -1)
+    .map((cell) => cell.trim());
+}
+
+function leftWorkFolders(outputDir: string): string[] {
+  return readdirSync(outputDir).filter((name) => name.startsWith("work-"));
+}
+
+describe("replay run", () => {
+  it("writes the same report twice", async () => {
+    const run = fixture();
+    const storeBefore = sha256(run.config.store);
+    const realBefore = folderState(REAL_OUTPUT);
+
+    await replayed(run);
+    const first = output(run, "report.md");
+    await replayed(run);
+
+    expect(output(run, "report.md")).toBe(first);
+    expect(cells(first, "Store, sha256")).toEqual([`\`${storeBefore}\``]);
+    expect(sha256(run.config.store)).toBe(storeBefore);
+    expect(folderState(REAL_OUTPUT)).toEqual(realBefore);
+  });
+
+  it("writes the same report when only the first run searches a project", async () => {
+    const run = fixture();
+    const root = tempRoot();
+    const [project, repository] = [join(root, "project"), join(root, "repository")];
+    mkdirSync(project);
+    execFileSync("git", ["init", "-q", repository]);
+    run.addSession("s2", row("assistant", "09:05:00", { cwd: project, message: { content: [] } }), {
+      ...bash("09:06:00", DEPLOY),
+      cwd: repository,
+    });
+
+    await replayed(run);
+    const first = output(run, "report.md");
+    await replayed(run);
+
+    expect(output(run, "report.md")).toBe(first);
+  });
+
+  it("loses nothing when both arms are the same build", async () => {
+    const run = fixture();
+
+    await replayed(run);
+
+    const report = output(run, "report.md");
+    expect({
+      usedKept: cells(report, "Used, kept"),
+      usedLost: cells(report, "Used, lost"),
+      notApplicableKept: cells(report, "Not applicable, kept"),
+      notApplicableGone: cells(report, "Not applicable, gone"),
+    }).toEqual({
+      usedKept: ["0", "0", "1", "0"],
+      usedLost: ["0", "0", "0", "0"],
+      notApplicableKept: ["1", "0", "0", "0"],
+      notApplicableGone: ["0", "0", "0", "0"],
+    });
+  });
+
+  it("keeps private text in the sheet only", async () => {
+    const run = fixture();
+
+    const lines = await replayed(run);
+
+    const files = readdirSync(run.outputDir).sort();
+    const withMarker = files.filter((name) => output(run, name).includes(MARKER));
+    expect(files).toEqual(["labels-draw.json", "labels.md", "manifest.json", "report.md"]);
+    expect(withMarker).toEqual(["labels.md"]);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.join("\n")).not.toContain(MARKER);
+    expect(files.map((name) => statSync(join(run.outputDir, name)).mode & 0o777)).toEqual(
+      files.map(() => 0o600),
+    );
+    expect(statSync(run.outputDir).mode & 0o777).toBe(0o700);
+  });
+
+  it("scores a ticked sheet and leaves it as it is", async () => {
+    const run = fixture();
+    await replayed(run);
+    const box = `- [ ] ${run.deployMemory}`;
+    const ticked = output(run, "labels.md")
+      .split(/^(?=## )/m)
+      .map((moment) =>
+        moment.includes("] tool call · 2026-12-14 09:02")
+          ? moment.replace(box, box.replace("[ ]", "[x]"))
+          : moment,
+      )
+      .join("");
+    expect(ticked).toContain("- [x] ");
+    writeFileSync(join(run.outputDir, "labels.md"), ticked);
+
+    await replayed(run);
+
+    expect(output(run, "labels.md")).toBe(ticked);
+    const report = output(run, "report.md");
+    expect([cells(report, "Old")[0], cells(report, "New")[0]]).toEqual([
+      expect.stringContaining("0.0% (0/1)"),
+      expect.stringContaining("0.0% (0/1)"),
+    ]);
+  });
+
+  it("keeps the old report when a run fails", async () => {
+    const run = fixture();
+    await replayed(run);
+    const before = output(run, "report.md");
+    appendFileSync(join(run.outputDir, "labels.md"), `## 99 [${MARKER}]\n`);
+    run.append(bash("09:05:00", DEPLOY));
+
+    const error = await replayed(run).then(
+      () => undefined,
+      (reason: unknown) => reason,
+    );
+
+    expect(String(error)).toMatch(/labels\.md line \d+: this heading does not name a drawn moment/);
+    expect(String(error)).not.toContain(MARKER);
+    expect(output(run, "report.md")).toBe(before);
+    expect(leftWorkFolders(run.outputDir)).toEqual([]);
+  });
+
+  it("changes the digest with the input", async () => {
+    const run = fixture((store, projectId) => {
+      recordRecall(store, "codex-session", "UserPromptSubmit", clock("08:00:00"));
+      return seedStore(store, projectId);
+    });
+    await replayed(run);
+    const before = output(run, "report.md");
+
+    run.append(bash("09:05:00", `${MARKER} status again`));
+    await replayed(run);
+
+    const after = output(run, "report.md");
+    const digests = [before, after].flatMap((report) =>
+      cells(report, "Digest of the replayed input"),
+    );
+    expect(new Set(digests).size).toBe(2);
+    expect(cells(after, "In the store without a transcript")).toEqual(["1"]);
+    expect(JSON.parse(output(run, "manifest.json"))).toMatchObject({ sessions: [SESSION] });
+  });
+
+  it("writes the same report while transcripts grow", async () => {
+    const run = fixture();
+    await replayed(run);
+    const before = output(run, "report.md");
+
+    run.append(bash("09:30:00", DEPLOY), `{"type":"user","message":"${MARKER} damaged`);
+    run.addSession("s2", start("09:31:00"), bash("09:32:00", DEPLOY));
+    await replayed(run);
+
+    expect(output(run, "report.md")).toBe(before);
+  });
+
+  it("stops when no session can be replayed, before it draws a sheet", async () => {
+    const run = fixture();
+    rmSync(join(run.transcripts, `${SESSION}.jsonl`));
+
+    await expect(replayed(run)).rejects.toThrow("REPLAY_TRANSCRIPTS");
+
+    expect(readdirSync(run.outputDir)).toEqual([]);
+  });
+});
+
+describe("replay stops before a transcript is opened", () => {
+  it.each([
+    { name: "is empty", seed: () => {} },
+    {
+      name: "ends before the window",
+      seed: (store: OpenedDb) =>
+        recordRecall(store, SESSION, "PreToolUse", "2026-12-09T23:59:59.999Z"),
+    },
+  ])("stops when the snapshot has no window: it $name", async ({ seed }) => {
+    const run = fixture((store) => {
+      seed(store);
+      return { deployMemory: "" };
+    });
+    chmodSync(join(run.transcripts, `${SESSION}.jsonl`), UNREADABLE);
+
+    await expect(replayed(run)).rejects.toThrow(/REPLAY_STORE.*REPLAY_FROM/);
+
+    expect(readdirSync(run.outputDir)).toEqual([]);
+  });
+
+  it("refuses the live store before reading anything", async () => {
+    const { config, outputDir, transcripts } = fixture();
+    const env = {
+      HOME: join(dirname(config.store), "home"),
+      ACM_DATA_DIR: dirname(config.store),
+      REPLAY_STORE: config.store,
+      REPLAY_OLD: "HEAD",
+      REPLAY_TRANSCRIPTS: transcripts,
+    };
+
+    await expect(async () => runReplay(replayConfig(env), outputDir)).rejects.toThrow("live store");
+
+    expect(existsSync(outputDir)).toBe(false);
+  });
+});

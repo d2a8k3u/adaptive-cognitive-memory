@@ -11,6 +11,7 @@
     "check": "tsc --noEmit && tsc -p tsconfig.test.json && biome check --error-on-warnings . && vitest run",
     "eval": "tsc && vitest run --config vitest.eval.config.ts run.eval",
     "eval:fit": "tsc && vitest run --config vitest.eval.config.ts fit.eval",
+    "replay": "tsc && vitest run --config vitest.replay.config.ts",
     "test": "vitest run"
   },
   "dependencies": {

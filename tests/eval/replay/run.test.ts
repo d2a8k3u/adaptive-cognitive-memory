@@ -460,6 +460,22 @@ describe("replay pass", () => {
     ]);
   });
 
+  it("lets the runtime release closed databases between two events", async () => {
+    const releasedBefore: boolean[] = [];
+    let released = false;
+    const releasing = firing(async () => {
+      releasedBefore.push(released);
+      setImmediate(() => {
+        released = true;
+      });
+      return { ids: [], degraded: false };
+    });
+
+    await runPass(passInput(snapshotStore(), repeated(2, "PreToolUse"), { engine: releasing }));
+
+    expect(releasedBefore).toEqual([false, true]);
+  });
+
   it("stops when more than 1% of one event type fails", async () => {
     const events = [...repeated(100, "PreToolUse"), ...repeated(2, "UserPromptSubmit")];
     const failing = firing(async ({ input }) => {
@@ -502,6 +518,23 @@ describe("replay pass", () => {
       failed: { SessionStart: 0, UserPromptSubmit: 0, PreToolUse: 2, PostToolUseFailure: 0 },
       failedClasses: { TypeError: 1, Degraded: 1 },
     });
+  });
+
+  it("counts failures by class and system code", async () => {
+    const codes = ["ENOENT", PRIVATE_TEXT];
+    const failing = firing(async () => {
+      const code = codes.shift();
+      if (code !== undefined) {
+        throw Object.assign(new Error(PRIVATE_TEXT), { code });
+      }
+      return { ids: [], degraded: false };
+    });
+
+    const { failedClasses } = await runPass(
+      passInput(snapshotStore(), repeated(200, "PreToolUse"), { engine: failing }),
+    );
+
+    expect(failedClasses).toEqual({ "Error ENOENT": 1, Error: 1 });
   });
 
   it("removes the copy after a failure", async () => {
