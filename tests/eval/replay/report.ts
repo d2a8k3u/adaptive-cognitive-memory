@@ -83,7 +83,7 @@ const KNOWN_LIMITS = [
   "Counts are comparable within this report only.",
 ];
 
-function table(header: readonly string[], rows: readonly (readonly Cell[])[]): string {
+export function table(header: readonly string[], rows: readonly (readonly Cell[])[]): string {
   const line = (cells: readonly Cell[]) => `| ${cells.join(" | ")} |`;
   return [line(header), `|${"---|".repeat(header.length)}`, ...rows.map(line)].join("\n");
 }
@@ -92,7 +92,7 @@ function bullets(items: readonly string[]): string {
   return items.map((item) => `- ${item}`).join("\n");
 }
 
-function code(value: string): string {
+export function code(value: string): string {
   return `\`${value}\``;
 }
 

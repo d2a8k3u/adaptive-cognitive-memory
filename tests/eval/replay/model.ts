@@ -15,6 +15,13 @@ export interface ReplayEvent {
   readonly input: HostInput;
 }
 
+export interface BashResult {
+  readonly key: string;
+  readonly sessionId: string;
+  readonly at: string;
+  readonly input: HostInput;
+}
+
 export interface ReplayWindow {
   readonly from: string;
   readonly to: string;

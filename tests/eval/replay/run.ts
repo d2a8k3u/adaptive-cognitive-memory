@@ -176,7 +176,7 @@ function errorClassName(error: unknown): string {
   return error instanceof Error ? error.constructor.name : typeof error;
 }
 
-function failureClass(error: unknown): string {
+export function errorClass(error: unknown): string {
   const className = errorClassName(error);
   const code = stringField(fieldOf(error, "code"));
   return code !== undefined && SYSTEM_ERROR_CODE.test(code) ? `${className} ${code}` : className;
@@ -235,7 +235,7 @@ async function fireEvent(
     const { ids, degraded } = await engine.fire(event, env);
     return degraded ? { outcome: "failed", className: DEGRADED_CLASS } : { outcome: "shown", ids };
   } catch (error) {
-    return { outcome: "failed", className: failureClass(error) };
+    return { outcome: "failed", className: errorClass(error) };
   }
 }
 

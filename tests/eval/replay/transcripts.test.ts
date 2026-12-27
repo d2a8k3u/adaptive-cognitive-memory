@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { JsonRecord } from "../narrow";
-import type { SessionFacts, TranscriptRow } from "./model";
+import type { BashResult, SessionFacts, TranscriptRow } from "./model";
 import {
   type CollectedTranscripts,
   collectEvents,
@@ -377,6 +377,79 @@ describe("collectEvents", () => {
       result("08:00:05", "call-3", "Exit code 1 is what the log says", false),
     );
     expect(events.map((event) => event.event)).toEqual(["PreToolUse", "PreToolUse", "PreToolUse"]);
+  });
+
+  it("reports a passed command once, with its background flag", async () => {
+    const launch = { command: "npm run dev", run_in_background: true };
+    const passed = result("08:00:01", "call-1", "private-marker", false, {
+      executedInput: { command: "rtk npm test", description: "dropped" },
+    });
+    const late = "2026-12-20T00:00:00.001Z";
+    const results: BashResult[] = [];
+    await collectEvents(
+      rowsOf([
+        {
+          rows: [
+            call("08:00:00", "call-1", "Bash", { command: "npm test" }),
+            passed,
+            passed,
+            call("08:00:02", "call-2", "Bash", launch),
+            result("08:00:03", "call-2", "started", false),
+            call("08:00:04", "call-3", "Bash", { command: "ls" }),
+            result("08:00:05", "call-3", "Exit code 1\nboom", true),
+            call("08:00:06", "call-4", "Bash", { command: "ls" }),
+            result("08:00:07", "call-4", "", false, { toolUseResult: { interrupted: true } }),
+            call("08:00:08", "call-5", "Read", { file_path: "/a.ts" }),
+            result("08:00:09", "call-5", "text", false),
+            call("08:00:10", "call-6", "Bash", { command: "ls" }),
+            result(late, "call-6", "ok", false),
+          ],
+        },
+      ]),
+      WINDOW,
+      (item) => results.push(item),
+    );
+    const input = {
+      hook_event_name: "PostToolUse",
+      session_id: "s1",
+      cwd: PROJECT,
+      tool_name: "Bash",
+    };
+    const keyOf = (id: string) =>
+      createHash("sha256").update(`s1|PostToolUse|${id}`).digest("hex").slice(0, 12);
+    expect(results).toEqual([
+      {
+        key: keyOf("call-1"),
+        sessionId: "s1",
+        at: clock("08:00:01"),
+        input: { ...input, tool_input: { command: "rtk npm test" } },
+      },
+      {
+        key: keyOf("call-2"),
+        sessionId: "s1",
+        at: clock("08:00:03"),
+        input: { ...input, tool_input: launch },
+      },
+    ]);
+  });
+
+  it("returns the same without the callback", async () => {
+    const files = [
+      {
+        rows: [
+          prompt("08:00:00", "text"),
+          call("08:00:01", "call-1", "Bash", { command: "npm test" }),
+          result("08:00:02", "call-1", "ok", false),
+          call("08:00:03", "call-2", "Bash", { command: "npm test" }),
+          result("08:00:04", "call-2", "Exit code 1\nboom", true),
+          call("08:00:05", "call-3", STORE_TOOL, {}),
+          result("08:00:06", "call-3", "stored", false),
+        ],
+      },
+    ];
+    const withCallback = await collectEvents(rowsOf(files), WINDOW, () => {});
+    expect(withCallback.events).toHaveLength(4);
+    expect(await collectEvents(rowsOf(files), WINDOW)).toEqual(withCallback);
   });
 
   it("counts damaged and unknown rows and goes on without their text", async () => {

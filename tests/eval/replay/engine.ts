@@ -118,6 +118,18 @@ function requireFunction<F extends AnyFunction>(distDir: string, name: string, v
   return value;
 }
 
+export function functionsOf(
+  distDir: string,
+): <F extends AnyFunction>(file: string, name: string) => F {
+  const buildRequire = createRequire(join(distDir, HOOKS_FILE));
+  return <F extends AnyFunction>(file: string, name: string): F =>
+    requireFunction(
+      distDir,
+      name,
+      existsSync(join(distDir, file)) ? fieldOf(buildRequire(`./${file}`), name) : undefined,
+    );
+}
+
 function lookedUpOnce<T>(known: Map<string, T>, dir: string, lookUp: (dir: string) => T): T {
   if (!known.has(dir)) {
     known.set(dir, lookUp(dir));
@@ -160,12 +172,7 @@ function loadPerformRequest(
 
 export function loadEngine(distDir: string, locations: LocationCache): Engine {
   const armRequire = createRequire(join(distDir, HOOKS_FILE));
-  const armFunction = <F extends AnyFunction>(file: string, name: string): F =>
-    requireFunction(
-      distDir,
-      name,
-      existsSync(join(distDir, file)) ? fieldOf(armRequire(`./${file}`), name) : undefined,
-    );
+  const armFunction = functionsOf(distDir);
 
   const openArmDatabase: typeof openDatabase = armFunction("db/database.js", "openDatabase");
   const loadArmConfig: typeof loadConfig = armFunction("cfg.js", "loadConfig");

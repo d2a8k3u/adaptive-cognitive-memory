@@ -15,7 +15,7 @@ export default defineConfig({
         ],
       },
     },
-    include: ["tests/eval/replay/replay.eval.ts"],
+    include: ["tests/eval/replay/*.eval.ts"],
     testTimeout: REPLAY_TIMEOUT_MS,
     hookTimeout: REPLAY_TIMEOUT_MS,
   },

@@ -6,6 +6,7 @@ import { fieldOf, type HostInput, stringField } from "../../../src/hosts/request
 import { hostToolName } from "../../../src/toolnames";
 import { isRecord, type JsonRecord, parseJsonObject } from "../narrow";
 import type {
+  BashResult,
   MemoryWrite,
   ReplayEvent,
   ReplayWindow,
@@ -75,11 +76,14 @@ interface OpenCall {
   readonly input: JsonRecord;
 }
 
+type OnPassedCommand = (result: BashResult) => void;
+
 interface Collected {
   readonly events: Map<string, ReplayEvent>;
   readonly calls: Map<string, OpenCall | undefined>;
   readonly stores: MemoryWrite[];
   readonly shown: Map<string, ShownLines>;
+  readonly onPassedCommand: OnPassedCommand | undefined;
 }
 
 function transcriptFiles(root: string, fromMs: number): string[] {
@@ -143,6 +147,23 @@ function withRow(
   };
 }
 
+function hookResult(
+  { sessionId, at, cwd }: DatedRow,
+  event: string,
+  sourceId: string,
+  input: HostInput,
+): BashResult {
+  return {
+    key: createHash("sha256")
+      .update(`${sessionId}|${event}|${sourceId}`)
+      .digest("hex")
+      .slice(0, KEY_HEX_CHARS),
+    sessionId,
+    at,
+    input: { hook_event_name: event, session_id: sessionId, cwd, ...input },
+  };
+}
+
 function eventOf(
   dated: DatedRow,
   event: RecallEventName,
@@ -150,21 +171,15 @@ function eventOf(
   input: HostInput,
   details: { readonly toolUseId?: string | undefined; readonly typed?: boolean } = {},
 ): ReplayEvent {
-  const { row, sessionId, at, cwd, sidechain } = dated;
+  const { row, cwd, sidechain } = dated;
   return {
-    key: createHash("sha256")
-      .update(`${sessionId}|${event}|${sourceId}`)
-      .digest("hex")
-      .slice(0, KEY_HEX_CHARS),
+    ...hookResult(dated, event, sourceId, input),
     event,
-    sessionId,
-    at,
     projectDir: cwd,
     branch: stringField(row.gitBranch) || undefined,
     sidechain,
     toolUseId: details.toolUseId,
     typed: details.typed === true,
-    input: { hook_event_name: event, session_id: sessionId, cwd, ...input },
   };
 }
 
@@ -311,18 +326,32 @@ function addToolResult(collected: Collected, dated: DatedRow, block: JsonRecord)
     }
     return;
   }
-  const error = failed ? textOf(block.content) : "";
-  if (!EXIT_CODE_START.test(error)) {
-    return;
-  }
   const { executedInput, toolUseResult } = dated.row;
   const input = {
     tool_name: BASH_TOOL,
     tool_input: namesCommand(executedInput) ? reducedInput(executedInput) : call.input,
-    error,
-    is_interrupt: fieldOf(toolUseResult, "interrupted") === true,
   };
-  addEvent(collected.events, eventOf(dated, "PostToolUseFailure", toolUseId, input, { toolUseId }));
+  const interrupted = fieldOf(toolUseResult, "interrupted") === true;
+  if (!failed) {
+    if (!interrupted) {
+      collected.onPassedCommand?.(hookResult(dated, "PostToolUse", toolUseId, input));
+    }
+    return;
+  }
+  const error = textOf(block.content);
+  if (!EXIT_CODE_START.test(error)) {
+    return;
+  }
+  addEvent(
+    collected.events,
+    eventOf(
+      dated,
+      "PostToolUseFailure",
+      toolUseId,
+      { ...input, error, is_interrupt: interrupted },
+      { toolUseId },
+    ),
+  );
 }
 
 function addPrompt(collected: Collected, dated: DatedRow, content: unknown): void {
@@ -369,7 +398,10 @@ const ROW_HANDLERS: ReadonlyMap<unknown, (collected: Collected, dated: DatedRow)
   ],
 );
 
-export function byTimeThenKey(left: ReplayEvent, right: ReplayEvent): number {
+export function byTimeThenKey(
+  left: Pick<BashResult, "at" | "key">,
+  right: Pick<BashResult, "at" | "key">,
+): number {
   if (left.at !== right.at) {
     return left.at < right.at ? -1 : 1;
   }
@@ -411,12 +443,14 @@ async function* rowsUntil(
 export async function collectEvents(
   rows: AsyncIterable<TranscriptRow>,
   window: ReplayWindow,
+  onPassedCommand?: OnPassedCommand,
 ): Promise<CollectedTranscripts> {
   const collected: Collected = {
     events: new Map(),
     calls: new Map(),
     stores: [],
     shown: new Map(),
+    onPassedCommand,
   };
   const sessions = new Map<string, SessionProgress>();
   const stats: RowCounters = { damagedRows: 0, unknownRows: 0 };

@@ -46,15 +46,25 @@ import {
 } from "./run";
 import { collectEvents, readTranscriptRows, selectSessions, sessionCoverage } from "./transcripts";
 
-interface Arm {
+interface Build {
   readonly name: string;
   readonly distDir: string;
+}
+
+interface Arm extends Build {
   readonly engine: Engine;
 }
 
 interface Snapshot {
   readonly db: Db;
   readonly sha256: string;
+}
+
+export interface ReplayRun {
+  readonly workDir: string;
+  readonly snapshot: Snapshot;
+  readonly log: Log;
+  elapsedSeconds(): number;
 }
 
 interface Past {
@@ -84,11 +94,11 @@ interface Results {
   readonly sessions: readonly string[];
 }
 
-type Log = (line: string) => void;
+export type Log = (line: string) => void;
 
 const BUILD_CACHE = join(REPO_ROOT, "node_modules", ".cache", "adaptive-cognitive-memory");
-const OLD_BUILD_FOLDER = "replay-old";
-const NEW_BUILD_FOLDER = "replay-new";
+export const OLD_BUILD_FOLDER = "replay-old";
+export const NEW_BUILD_FOLDER = "replay-new";
 const INPUT_FOLDER = "input";
 const REPORT_FILE = "report.md";
 const MANIFEST_FILE = "manifest.json";
@@ -111,7 +121,7 @@ function openSnapshot(store: string, workDir: string): Snapshot {
   };
 }
 
-function windowOf(from: string, history: StoreHistory): ReplayWindow {
+export function windowOf(from: string, history: StoreHistory): ReplayWindow {
   const to = snapshotEnd(history);
   if (to === undefined) {
     throw new Error("REPLAY_STORE holds no recall at all, so REPLAY_FROM starts no window");
@@ -134,16 +144,18 @@ function buildDigest(distDir: string): string {
   return hash.digest("hex");
 }
 
+export function buildOf(source: ArmSource, cacheFolder: string): Build {
+  return source.kind === "dist"
+    ? { name: buildDigest(source.dir), distDir: source.dir }
+    : {
+        name: source.sha,
+        distDir: join(extractEngine(source.sha, join(BUILD_CACHE, cacheFolder)), "dist"),
+      };
+}
+
 function buildArm(source: ArmSource, cacheFolder: string, locations: LocationCache): Arm {
-  const distDir =
-    source.kind === "dist"
-      ? source.dir
-      : join(extractEngine(source.sha, join(BUILD_CACHE, cacheFolder)), "dist");
-  return {
-    name: source.kind === "dist" ? buildDigest(distDir) : source.sha,
-    distDir,
-    engine: loadEngine(distDir, locations),
-  };
+  const build = buildOf(source, cacheFolder);
+  return { ...build, engine: loadEngine(build.distDir, locations) };
 }
 
 function isDirectory(path: string): boolean {
@@ -316,9 +328,7 @@ async function runPasses(
 async function replay(
   config: ReplayConfig,
   outputDir: string,
-  workDir: string,
-  { db, sha256 }: Snapshot,
-  log: Log,
+  { workDir, snapshot: { db, sha256 }, log }: ReplayRun,
 ): Promise<Results> {
   const history = readHistory(db);
   const window = windowOf(config.from, history);
@@ -394,7 +404,11 @@ async function replay(
   return { report, digest, sessions: [...replayed].sort() };
 }
 
-function publish(files: Readonly<Record<string, string>>, workDir: string, outputDir: string) {
+export function publish(
+  files: Readonly<Record<string, string>>,
+  workDir: string,
+  outputDir: string,
+): void {
   for (const [name, content] of Object.entries(files)) {
     writeFileSync(join(workDir, name), content, { flag: "wx", mode: OWNER_ONLY_FILE_MODE });
   }
@@ -403,43 +417,53 @@ function publish(files: Readonly<Record<string, string>>, workDir: string, outpu
   }
 }
 
-export async function runReplay(
+export async function inReplayRun<T>(
   config: ReplayConfig,
   outputDir: string,
-  log: Log = console.log,
-): Promise<void> {
+  log: Log,
+  work: (run: ReplayRun) => Promise<T>,
+): Promise<T> {
   const startedMs = performance.now();
   const elapsedSeconds = () => Math.round((performance.now() - startedMs) / MS_PER_SECOND);
-  requireCachedModel(testModelCacheDir);
   prepareOutput(outputDir);
   clearLeftovers(outputDir);
   const workDir = createWorkFolder(outputDir);
   try {
     const snapshot = openSnapshot(config.store, workDir);
     try {
-      const { report, digest, sessions } = await replay(
-        config,
-        outputDir,
+      return await work({
         workDir,
         snapshot,
-        (line) => log(`${elapsedSeconds()} s · ${line}`),
-      );
-      const manifest = {
-        digest,
-        sessions,
-        runSeconds: elapsedSeconds(),
-        peakRssBytes: process.resourceUsage().maxRSS * BYTES_PER_KILOBYTE,
-      };
-      publish(
-        { [MANIFEST_FILE]: `${JSON.stringify(manifest, null, 2)}\n`, [REPORT_FILE]: report },
-        workDir,
-        outputDir,
-      );
-      log(`${elapsedSeconds()} s · report written, digest ${digest}`);
+        log: (line) => log(`${elapsedSeconds()} s · ${line}`),
+        elapsedSeconds,
+      });
     } finally {
       snapshot.db.close();
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
+}
+
+export async function runReplay(
+  config: ReplayConfig,
+  outputDir: string,
+  log: Log = console.log,
+): Promise<void> {
+  requireCachedModel(testModelCacheDir);
+  await inReplayRun(config, outputDir, log, async (run) => {
+    const { report, digest, sessions } = await replay(config, outputDir, run);
+    const manifest = {
+      digest,
+      sessions,
+      runSeconds: run.elapsedSeconds(),
+      peakRssBytes: process.resourceUsage().maxRSS * BYTES_PER_KILOBYTE,
+    };
+    publish(
+      { [MANIFEST_FILE]: `${JSON.stringify(manifest, null, 2)}\n`, [REPORT_FILE]: report },
+      run.workDir,
+      outputDir,
+    );
+    run.log(`report written, digest ${digest}`);
+  });
 }
