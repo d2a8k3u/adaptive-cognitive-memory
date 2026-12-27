@@ -1,0 +1,382 @@
+import { describe, expect, it } from "vitest";
+import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events";
+import type { EventComparison, MatchRate } from "./compare";
+import type { LabelScore } from "./model";
+import { type ReportInput, renderReport } from "./report";
+
+const FIRST_ID = "01JAAAAAAAAAAAAAAAAAAAAAAA";
+const SECOND_ID = "01JBBBBBBBBBBBBBBBBBBBBBBB";
+const THIRD_ID = "01JCCCCCCCCCCCCCCCCCCCCCCC";
+
+const NOTHING_JUDGED: LabelScore = {
+  judged: 0,
+  missed: 0,
+  interval: undefined,
+  neededShown: 0,
+  neededMissing: 0,
+  somethingMissing: 0,
+  eventGone: 0,
+};
+
+function comparison(
+  event: RecallEventName,
+  fields: Partial<EventComparison> = {},
+): EventComparison {
+  return {
+    event,
+    old: { lines: 0, repeats: 0 },
+    new: { lines: 0, repeats: 0 },
+    usedKept: 0,
+    usedLost: 0,
+    notApplicableKept: 0,
+    notApplicableGone: 0,
+    wrongKept: 0,
+    wrongGone: 0,
+    unjudgedKept: 0,
+    unjudgedGone: 0,
+    newJudged: 0,
+    newUnjudged: 0,
+    moved: 0,
+    lostUsed: [],
+    ...fields,
+  };
+}
+
+function rates(event: RecallEventName, whole: number[], late: number[]): MatchRate[] {
+  const rate = (period: MatchRate["period"], counts: number[]): MatchRate => {
+    const [recorded = 0, reproduced = 0, extra = 0, notJoined = 0] = counts;
+    return { event, period, recorded, reproduced, extra, notJoined };
+  };
+  return [rate("from the window start", whole), rate("from 2026-12-20", late)];
+}
+
+const FULL: ReportInput = {
+  input: {
+    storeSha256: "5707e5a1",
+    digest: "d16e57d1",
+    oldArm: "da9a3d4",
+    newArm: "0ff1ce00",
+    window: { from: "2026-12-10T00:00:00.000Z", to: "2026-12-27T06:24:33.138Z" },
+  },
+  sessions: {
+    replayed: 40,
+    skipped: {
+      "starts before the window": 3,
+      "no main transcript": 1,
+      "project directory gone": 2,
+    },
+    withoutTranscript: 5,
+    unknownToStore: 4,
+  },
+  events: {
+    keptSince: "2026-12-24T14:19:32.790Z",
+    counts: [
+      { event: "SessionStart", replayed: 60, replayedSinceKept: 17, recordedSinceKept: 17 },
+      { event: "UserPromptSubmit", replayed: 300, replayedSinceKept: 190, recordedSinceKept: 195 },
+      { event: "PreToolUse", replayed: 9000, replayedSinceKept: 970, recordedSinceKept: 974 },
+      { event: "PostToolUseFailure", replayed: 80, replayedSinceKept: 19, recordedSinceKept: 19 },
+    ],
+  },
+  matchRates: [
+    ...rates("SessionStart", [200, 180, 4, 10], [100, 95, 1, 2]),
+    ...rates("UserPromptSubmit", [50, 40, 6, 12], [20, 18, 2, 3]),
+    ...rates("PreToolUse", [900, 870, 30, 5], [578, 570, 8, 1]),
+    ...rates("PostToolUseFailure", [0, 0, 1, 3], [0, 0, 0, 0]),
+  ],
+  comparisons: [
+    comparison("SessionStart", {
+      old: { lines: 100, repeats: 20 },
+      new: { lines: 70, repeats: 5 },
+      usedKept: 18,
+      usedLost: 3,
+      notApplicableKept: 12,
+      notApplicableGone: 25,
+      wrongGone: 1,
+      unjudgedKept: 15,
+      unjudgedGone: 6,
+      moved: 2,
+      lostUsed: [
+        { memoryId: FIRST_ID, sessions: 2 },
+        { memoryId: SECOND_ID, sessions: 1 },
+      ],
+    }),
+    comparison("UserPromptSubmit", {
+      old: { lines: 9, repeats: 0 },
+      new: { lines: 11, repeats: 1 },
+      usedKept: 4,
+      wrongKept: 1,
+      notApplicableKept: 4,
+      newUnjudged: 1,
+    }),
+    comparison("PreToolUse", {
+      old: { lines: 30, repeats: 3 },
+      new: { lines: 28, repeats: 2 },
+      usedKept: 10,
+      usedLost: 1,
+      notApplicableKept: 8,
+      notApplicableGone: 8,
+      newJudged: 5,
+      newUnjudged: 3,
+      lostUsed: [{ memoryId: THIRD_ID, sessions: 1 }],
+    }),
+    comparison("PostToolUseFailure"),
+  ],
+  labels: {
+    moments: 36,
+    silent: 9,
+    passedOver: { SessionStart: 0, UserPromptSubmit: 2, PreToolUse: 7, PostToolUseFailure: 1 },
+    old: {
+      judged: 30,
+      missed: 12,
+      interval: [0.2459, 0.5768],
+      neededShown: 20,
+      neededMissing: 15,
+      somethingMissing: 3,
+      eventGone: 1,
+    },
+    new: {
+      judged: 30,
+      missed: 0,
+      interval: [0, 0.1136],
+      neededShown: 35,
+      neededMissing: 0,
+      somethingMissing: 3,
+      eventGone: 1,
+    },
+  },
+  measures: {
+    firstEvents: [
+      { event: "SessionStart", pairs: 90, used: 21, notApplicable: 37, wrong: 1 },
+      { event: "UserPromptSubmit", pairs: 10, used: 4, notApplicable: 4, wrong: 1 },
+      { event: "PreToolUse", pairs: 40, used: 11, notApplicable: 16, wrong: 0 },
+      { event: "PostToolUseFailure", pairs: 2, used: 0, notApplicable: 0, wrong: 0 },
+    ],
+    checkpointsInStore: { checkpoints: 606, followed: 180 },
+    checkpointsInTranscripts: { checkpoints: 346, followed: 90 },
+    newSince: "2026-11-27T06:24:33.138Z",
+    newMemories: { memories: 203, cutAbstract: 57, withoutQuestions: 74 },
+    activeMemories: { memories: 719, cutAbstract: 123, withoutQuestions: 151 },
+    toolCallNoise: { noisiest: [FIRST_ID, THIRD_ID], fromNoisiest: 771, notApplicable: 1659 },
+  },
+  transcripts: { damagedRows: 2, unknownRows: 7 },
+  failed: {
+    old: { SessionStart: 0, UserPromptSubmit: 1, PreToolUse: 0, PostToolUseFailure: 0 },
+    new: { SessionStart: 0, UserPromptSubmit: 0, PreToolUse: 3, PostToolUseFailure: 0 },
+  },
+};
+
+const EMPTY: ReportInput = {
+  ...FULL,
+  events: {
+    keptSince: undefined,
+    counts: RECALL_EVENT_NAMES.map((event) => ({
+      event,
+      replayed: 0,
+      replayedSinceKept: 0,
+      recordedSinceKept: 0,
+    })),
+  },
+  matchRates: RECALL_EVENT_NAMES.flatMap((event) => rates(event, [], [])),
+  comparisons: RECALL_EVENT_NAMES.map((event) => comparison(event)),
+  labels: { ...FULL.labels, old: NOTHING_JUDGED, new: NOTHING_JUDGED },
+  measures: {
+    firstEvents: RECALL_EVENT_NAMES.map((event) => ({
+      event,
+      pairs: 0,
+      used: 0,
+      notApplicable: 0,
+      wrong: 0,
+    })),
+    checkpointsInStore: { checkpoints: 0, followed: 0 },
+    checkpointsInTranscripts: { checkpoints: 0, followed: 0 },
+    newSince: "2026-11-27T06:24:33.138Z",
+    newMemories: { memories: 0, cutAbstract: 0, withoutQuestions: 0 },
+    activeMemories: { memories: 0, cutAbstract: 0, withoutQuestions: 0 },
+    toolCallNoise: { noisiest: [], fromNoisiest: 0, notApplicable: 0 },
+  },
+};
+
+const FULL_TEXT = `# Replay of past recall
+
+Past Claude Code sessions, replayed through an old and a new build of the plugin.
+
+## Input
+
+| Input | Value |
+|---|---|
+| Store, sha256 | \`5707e5a1\` |
+| Digest of the replayed input | \`d16e57d1\` |
+| Old build | \`da9a3d4\` |
+| New build | \`0ff1ce00\` |
+| Window | 2026-12-10T00:00:00.000Z to 2026-12-27T06:24:33.138Z |
+
+| Sessions | Count |
+|---|---|
+| Replayed | 40 |
+| Skipped, no main transcript | 1 |
+| Skipped, project directory gone | 2 |
+| Skipped, starts before the window | 3 |
+| In the store without a transcript | 5 |
+| Replayed, unknown to the store | 4 |
+
+Transcript rows skipped: 2 damaged, 7 of an unknown kind.
+
+## Before values
+
+| Question | Old build and store |
+|---|---|
+| Does recall stay silent when it should? | recorded pairs by first event: SessionStart 37 not applicable, 21 used of 59 judged; UserPromptSubmit 4 not applicable, 4 used of 9 judged; PreToolUse 16 not applicable, 11 used of 27 judged; PostToolUseFailure none judged |
+| Does it speak when it should? | moments with a needed memory missing: 40.0% (12/30), 95% interval 24.6 to 57.7 |
+| Do useful lines survive? | used pairs of the old build that the new build loses: SessionStart 3 of 21; UserPromptSubmit 0 of 4; PreToolUse 1 of 11; PostToolUseFailure 0 of 0 |
+| Does the checkpoint lead to a lesson? | within 15 minutes, a new memory in any session: 29.7% (180/606) of the checkpoints in the store; a store or update in the same session: 26.0% (90/346) of the checkpoints with a transcript in the window |
+| Are new memories well formed? | active memories created since 2026-11-27: 203, of them 57 with a cut abstract and 74 without questions; all active memories: 719, of them 123 with a cut abstract and 151 without questions |
+| Is the backlog repaired? | all active memories: 719, of them 123 with a cut abstract and 151 without questions; not applicable pairs before tool calls that come from the 20 noisiest memories: 46.5% (771/1659) |
+
+The noisiest memories before tool calls:
+
+- \`01JAAAAAAAAAAAAAAAAAAAAAAA\`
+- \`01JCCCCCCCCCCCCCCCCCCCCCCC\`
+
+## Old build against new build
+
+A line is one memory shown at one event. A repeat is a further line of a memory already shown in the session.
+
+| Event | Lines, old | Lines, new | Repeats, old | Repeats, new |
+|---|---|---|---|---|
+| SessionStart | 100 | 70 | 20 | 5 |
+| UserPromptSubmit | 9 | 11 | 0 | 1 |
+| PreToolUse | 30 | 28 | 3 | 2 |
+| PostToolUseFailure | 0 | 0 | 0 | 0 |
+
+A pair is one memory in one session. It counts under the event that showed it first in the old build, or in the new build when the old one never showed it. Kept means both builds show it, lost or gone means only the old build does.
+
+| Pairs | SessionStart | UserPromptSubmit | PreToolUse | PostToolUseFailure |
+|---|---|---|---|---|
+| Used, kept | 18 | 4 | 10 | 0 |
+| Used, lost | 3 | 0 | 1 | 0 |
+| Not applicable, kept | 12 | 4 | 8 | 0 |
+| Not applicable, gone | 25 | 0 | 8 | 0 |
+| Wrong, kept | 0 | 1 | 0 | 0 |
+| Wrong, gone | 1 | 0 | 0 | 0 |
+| No verdict, kept | 15 | 0 | 0 | 0 |
+| No verdict, gone | 6 | 0 | 0 | 0 |
+| Only in the new build, with a verdict | 0 | 0 | 5 | 0 |
+| Only in the new build, no verdict | 0 | 1 | 3 | 0 |
+| Kept, first shown at another event | 2 | 0 | 0 | 0 |
+
+Used memories the new build loses:
+
+| Event | Memory | Sessions |
+|---|---|---|
+| SessionStart | \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 2 |
+| SessionStart | \`01JBBBBBBBBBBBBBBBBBBBBBBB\` | 1 |
+| PreToolUse | \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | 1 |
+
+## Labelled moments
+
+36 moments drawn, 9 of them silent in the old build. Passed over because there was no memory to offer: SessionStart 0; UserPromptSubmit 2; PreToolUse 7; PostToolUseFailure 1.
+
+| Build | Moments with a needed memory missing | Needed memories shown | Needed memories missing | Moments missing something else | Labels without their event |
+|---|---|---|---|---|---|
+| Old | 40.0% (12/30), 95% interval 24.6 to 57.7 | 20 | 15 | 3 | 1 |
+| New | 0.0% (0/30), 95% interval 0.0 to 11.4 | 35 | 0 | 3 | 1 |
+
+## How well the old build matches the past
+
+Reproduced is the share of recorded lines that the old build shows again at the same event. Extra lines were shown by the old build only. Recorded lines not joined to a replayed event are outside the share, and the lines the old build shows at such an event count as extra.
+
+| Event | Period | Reproduced | Extra | Not joined |
+|---|---|---|---|---|
+| SessionStart | from the window start | 90.0% (180/200) | 4 | 10 |
+| SessionStart | from 2026-12-20 | 95.0% (95/100) | 1 | 2 |
+| UserPromptSubmit | from the window start | 80.0% (40/50) | 6 | 12 |
+| UserPromptSubmit | from 2026-12-20 | 90.0% (18/20) | 2 | 3 |
+| PreToolUse | from the window start | 96.7% (870/900) | 30 | 5 |
+| PreToolUse | from 2026-12-20 | 98.6% (570/578) | 8 | 1 |
+| PostToolUseFailure | from the window start | no rate, no recorded line joined | 1 | 3 |
+| PostToolUseFailure | from 2026-12-20 | no rate, no recorded line joined | 0 | 0 |
+
+The store keeps its recall events since 2026-12-24T14:19:32.790Z. Replayed and recorded events are compared from there.
+
+| Event | Replayed in the window | Replayed since then | Recorded since then | Failed, old | Failed, new |
+|---|---|---|---|---|---|
+| SessionStart | 60 | 17 | 17 | 0 | 0 |
+| UserPromptSubmit | 300 | 190 | 195 | 1 | 0 |
+| PreToolUse | 9000 | 970 | 974 | 0 | 3 |
+| PostToolUseFailure | 80 | 19 | 19 | 0 | 0 |
+
+## Known limits
+
+- Both builds match against today's texts and anchors. Earlier versions are overwritten in the store.
+- The transcripts hold no session start after a compaction, so recall at that moment is not measured.
+- A verdict is the agent's own opinion. Used is no proof of benefit, and showing less raises the used share by itself.
+- A line only the new build shows has no verdict of its own. A verdict on such a pair was given to a showing in the real session.
+- Counts are comparable within this report only.
+`;
+
+describe("renderReport", () => {
+  it("renders fixed input to exact text", () => {
+    expect(renderReport(FULL)).toBe(FULL_TEXT);
+  });
+
+  it("answers every question of the brief with a reason where the value is missing", () => {
+    const text = renderReport(EMPTY);
+
+    expect(text).toContain(`| Question | Old build and store |
+|---|---|
+| Does recall stay silent when it should? | not measured, no verdicts |
+| Does it speak when it should? | not measured, no labels |
+| Do useful lines survive? | not measured, no used pair in the old build |
+| Does the checkpoint lead to a lesson? | not measured, no checkpoint in the store |
+| Are new memories well formed? | not measured, no active memory created since 2026-11-27 |
+| Is the backlog repaired? | not measured, no active memory; not measured, no pair judged not applicable before a tool call |
+`);
+    expect(text).toContain("The noisiest memories before tool calls: none.");
+    expect(text).toContain("Used memories the new build loses: none.");
+    expect(text).toContain("| Old | not measured, no labels | 0 | 0 | 0 | 0 |");
+    expect(text).toContain("The store keeps no recall events to compare with.");
+    expect(text).toContain(
+      "| SessionStart | from the window start | no rate, no recorded line joined | 0 | 0 |",
+    );
+  });
+
+  it("names the missing half when only transcripts lack a checkpoint", () => {
+    const text = renderReport({
+      ...FULL,
+      measures: { ...FULL.measures, checkpointsInTranscripts: { checkpoints: 0, followed: 0 } },
+    });
+
+    expect(text).toContain(
+      "29.7% (180/606) of the checkpoints in the store; a store or update in the same session: not measured, no checkpoint with a transcript in the window |",
+    );
+  });
+
+  it("does not depend on the order of its input", () => {
+    const shuffled: ReportInput = {
+      ...FULL,
+      sessions: {
+        ...FULL.sessions,
+        skipped: {
+          "project directory gone": 2,
+          "starts before the window": 3,
+          "no main transcript": 1,
+        },
+      },
+      events: { ...FULL.events, counts: FULL.events.counts.toReversed() },
+      matchRates: FULL.matchRates.toReversed(),
+      comparisons: FULL.comparisons
+        .toReversed()
+        .map((item) => ({ ...item, lostUsed: item.lostUsed.toReversed() })),
+      measures: {
+        ...FULL.measures,
+        firstEvents: FULL.measures.firstEvents.toReversed(),
+        toolCallNoise: {
+          ...FULL.measures.toolCallNoise,
+          noisiest: FULL.measures.toolCallNoise.noisiest.toReversed(),
+        },
+      },
+    };
+
+    expect(renderReport(shuffled)).toBe(FULL_TEXT);
+  });
+});

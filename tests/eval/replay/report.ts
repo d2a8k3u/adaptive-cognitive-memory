@@ -1,0 +1,365 @@
+import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events";
+import {
+  type EventComparison,
+  type LostMemory,
+  MATCH_PERIODS,
+  type MatchRate,
+  type PairBucket,
+} from "./compare";
+import {
+  type CheckpointCount,
+  type FirstEventVerdicts,
+  type FormCount,
+  LESSON_WINDOW_MINUTES,
+  NOISIEST_MEMORIES,
+  type NoiseCount,
+  type StoreMeasures,
+} from "./measures";
+import type { LabelScore, ReplayWindow, SkipReason, TranscriptStats } from "./model";
+
+export interface EventCount {
+  readonly event: RecallEventName;
+  readonly replayed: number;
+  readonly replayedSinceKept: number;
+  readonly recordedSinceKept: number;
+}
+
+export interface ReportInput {
+  readonly input: {
+    readonly storeSha256: string;
+    readonly digest: string;
+    readonly oldArm: string;
+    readonly newArm: string;
+    readonly window: ReplayWindow;
+  };
+  readonly sessions: {
+    readonly replayed: number;
+    readonly skipped: Readonly<Record<SkipReason, number>>;
+    readonly withoutTranscript: number;
+    readonly unknownToStore: number;
+  };
+  readonly events: {
+    readonly keptSince: string | undefined;
+    readonly counts: readonly EventCount[];
+  };
+  readonly matchRates: readonly MatchRate[];
+  readonly comparisons: readonly EventComparison[];
+  readonly labels: {
+    readonly moments: number;
+    readonly silent: number;
+    readonly passedOver: Readonly<Record<RecallEventName, number>>;
+    readonly old: LabelScore;
+    readonly new: LabelScore;
+  };
+  readonly measures: StoreMeasures;
+  readonly transcripts: TranscriptStats;
+  readonly failed: {
+    readonly old: Readonly<Record<RecallEventName, number>>;
+    readonly new: Readonly<Record<RecallEventName, number>>;
+  };
+}
+
+type Cell = string | number;
+
+const PAIR_ROWS: readonly (readonly [string, PairBucket | "moved"])[] = [
+  ["Used, kept", "usedKept"],
+  ["Used, lost", "usedLost"],
+  ["Not applicable, kept", "notApplicableKept"],
+  ["Not applicable, gone", "notApplicableGone"],
+  ["Wrong, kept", "wrongKept"],
+  ["Wrong, gone", "wrongGone"],
+  ["No verdict, kept", "unjudgedKept"],
+  ["No verdict, gone", "unjudgedGone"],
+  ["Only in the new build, with a verdict", "newJudged"],
+  ["Only in the new build, no verdict", "newUnjudged"],
+  ["Kept, first shown at another event", "moved"],
+];
+
+const KNOWN_LIMITS = [
+  "Both builds match against today's texts and anchors. Earlier versions are overwritten in the store.",
+  "The transcripts hold no session start after a compaction, so recall at that moment is not measured.",
+  "A verdict is the agent's own opinion. Used is no proof of benefit, and showing less raises the used share by itself.",
+  "A line only the new build shows has no verdict of its own. A verdict on such a pair was given to a showing in the real session.",
+  "Counts are comparable within this report only.",
+];
+
+function table(header: readonly string[], rows: readonly (readonly Cell[])[]): string {
+  const line = (cells: readonly Cell[]) => `| ${cells.join(" | ")} |`;
+  return [line(header), `|${"---|".repeat(header.length)}`, ...rows.map(line)].join("\n");
+}
+
+function bullets(items: readonly string[]): string {
+  return items.map((item) => `- ${item}`).join("\n");
+}
+
+function code(value: string): string {
+  return `\`${value}\``;
+}
+
+function notMeasured(reason: string): string {
+  return `not measured, ${reason}`;
+}
+
+function percent(share: number): string {
+  return (share * 100).toFixed(1);
+}
+
+function shareOf(part: number, whole: number): string {
+  return `${percent(part / whole)}% (${part}/${whole})`;
+}
+
+function inEventOrder<Row extends { readonly event: RecallEventName }>(
+  rows: readonly Row[],
+): Row[] {
+  return RECALL_EVENT_NAMES.flatMap((event) => rows.filter((row) => row.event === event));
+}
+
+function inIdOrder(memories: readonly LostMemory[]): LostMemory[] {
+  return [...memories].sort((one, other) => (one.memoryId < other.memoryId ? -1 : 1));
+}
+
+function perEvent(counts: Readonly<Record<RecallEventName, number>>): string {
+  return RECALL_EVENT_NAMES.map((event) => `${event} ${counts[event]}`).join("; ");
+}
+
+function inputSection({ input, sessions, transcripts }: ReportInput): string[] {
+  const skipped = Object.entries(sessions.skipped)
+    .map(([reason, count]): [string, number] => [`Skipped, ${reason}`, count])
+    .sort(([one], [other]) => (one < other ? -1 : 1));
+  return [
+    "## Input",
+    table(
+      ["Input", "Value"],
+      [
+        ["Store, sha256", code(input.storeSha256)],
+        ["Digest of the replayed input", code(input.digest)],
+        ["Old build", code(input.oldArm)],
+        ["New build", code(input.newArm)],
+        ["Window", `${input.window.from} to ${input.window.to}`],
+      ],
+    ),
+    table(
+      ["Sessions", "Count"],
+      [
+        ["Replayed", sessions.replayed],
+        ...skipped,
+        ["In the store without a transcript", sessions.withoutTranscript],
+        ["Replayed, unknown to the store", sessions.unknownToStore],
+      ],
+    ),
+    `Transcript rows skipped: ${transcripts.damagedRows} damaged, ${transcripts.unknownRows} of an unknown kind.`,
+  ];
+}
+
+function silenceValue(firstEvents: readonly FirstEventVerdicts[]): string {
+  const judgedOf = (row: FirstEventVerdicts) => row.used + row.notApplicable + row.wrong;
+  if (firstEvents.every((row) => judgedOf(row) === 0)) {
+    return notMeasured("no verdicts");
+  }
+  const values = inEventOrder(firstEvents).map((row) =>
+    judgedOf(row) === 0
+      ? `${row.event} none judged`
+      : `${row.event} ${row.notApplicable} not applicable, ${row.used} used of ${judgedOf(row)} judged`,
+  );
+  return `recorded pairs by first event: ${values.join("; ")}`;
+}
+
+function missedShare({ judged, missed, interval }: LabelScore): string {
+  if (judged === 0 || interval === undefined) {
+    return notMeasured("no labels");
+  }
+  const [low, high] = interval;
+  return `${shareOf(missed, judged)}, 95% interval ${percent(low)} to ${percent(high)}`;
+}
+
+function speakingValue(old: LabelScore): string {
+  return old.judged === 0
+    ? missedShare(old)
+    : `moments with a needed memory missing: ${missedShare(old)}`;
+}
+
+function survivalValue(comparisons: readonly EventComparison[]): string {
+  const usedIn = (row: EventComparison) => row.usedKept + row.usedLost;
+  if (comparisons.every((row) => usedIn(row) === 0)) {
+    return notMeasured("no used pair in the old build");
+  }
+  const values = inEventOrder(comparisons).map(
+    (row) => `${row.event} ${row.usedLost} of ${usedIn(row)}`,
+  );
+  return `used pairs of the old build that the new build loses: ${values.join("; ")}`;
+}
+
+function followedShare({ checkpoints, followed }: CheckpointCount, scope: string): string {
+  return checkpoints === 0
+    ? notMeasured(`no checkpoint ${scope}`)
+    : `${shareOf(followed, checkpoints)} of the checkpoints ${scope}`;
+}
+
+function lessonValue({ checkpointsInStore, checkpointsInTranscripts }: StoreMeasures): string {
+  const inAnySession = followedShare(checkpointsInStore, "in the store");
+  if (checkpointsInStore.checkpoints === 0) {
+    return inAnySession;
+  }
+  const inSameSession = followedShare(checkpointsInTranscripts, "with a transcript in the window");
+  return `within ${LESSON_WINDOW_MINUTES} minutes, a new memory in any session: ${inAnySession}; a store or update in the same session: ${inSameSession}`;
+}
+
+function formOf({ memories, cutAbstract, withoutQuestions }: FormCount): string {
+  return `${memories}, of them ${cutAbstract} with a cut abstract and ${withoutQuestions} without questions`;
+}
+
+function activeForm(active: FormCount): string {
+  return active.memories === 0
+    ? notMeasured("no active memory")
+    : `all active memories: ${formOf(active)}`;
+}
+
+function newMemoryValue({ newMemories, activeMemories, newSince }: StoreMeasures): string {
+  const since = newSince.slice(0, "YYYY-MM-DD".length);
+  return newMemories.memories === 0
+    ? notMeasured(`no active memory created since ${since}`)
+    : `active memories created since ${since}: ${formOf(newMemories)}; ${activeForm(activeMemories)}`;
+}
+
+function noiseShare({ fromNoisiest, notApplicable }: NoiseCount): string {
+  return notApplicable === 0
+    ? notMeasured("no pair judged not applicable before a tool call")
+    : `not applicable pairs before tool calls that come from the ${NOISIEST_MEMORIES} noisiest memories: ${shareOf(fromNoisiest, notApplicable)}`;
+}
+
+function beforeSection({ comparisons, labels, measures }: ReportInput): string[] {
+  const noisiest = [...measures.toolCallNoise.noisiest].sort().map(code);
+  const noisiestTitle = "The noisiest memories before tool calls:";
+  return [
+    "## Before values",
+    table(
+      ["Question", "Old build and store"],
+      [
+        ["Does recall stay silent when it should?", silenceValue(measures.firstEvents)],
+        ["Does it speak when it should?", speakingValue(labels.old)],
+        ["Do useful lines survive?", survivalValue(comparisons)],
+        ["Does the checkpoint lead to a lesson?", lessonValue(measures)],
+        ["Are new memories well formed?", newMemoryValue(measures)],
+        [
+          "Is the backlog repaired?",
+          `${activeForm(measures.activeMemories)}; ${noiseShare(measures.toolCallNoise)}`,
+        ],
+      ],
+    ),
+    ...(noisiest.length === 0 ? [`${noisiestTitle} none.`] : [noisiestTitle, bullets(noisiest)]),
+  ];
+}
+
+function comparisonSection({ comparisons }: ReportInput): string[] {
+  const ordered = inEventOrder(comparisons);
+  const lost = ordered.flatMap(({ event, lostUsed }) =>
+    inIdOrder(lostUsed).map(({ memoryId, sessions }): Cell[] => [event, code(memoryId), sessions]),
+  );
+  const lostTitle = "Used memories the new build loses:";
+  return [
+    "## Old build against new build",
+    "A line is one memory shown at one event. A repeat is a further line of a memory already shown in the session.",
+    table(
+      ["Event", "Lines, old", "Lines, new", "Repeats, old", "Repeats, new"],
+      ordered.map((row) => [
+        row.event,
+        row.old.lines,
+        row.new.lines,
+        row.old.repeats,
+        row.new.repeats,
+      ]),
+    ),
+    "A pair is one memory in one session. It counts under the event that showed it first in the old build, or in the new build when the old one never showed it. Kept means both builds show it, lost or gone means only the old build does.",
+    table(
+      ["Pairs", ...ordered.map((row) => row.event)],
+      PAIR_ROWS.map(([label, count]) => [label, ...ordered.map((row) => row[count])]),
+    ),
+    ...(lost.length === 0
+      ? [`${lostTitle} none.`]
+      : [lostTitle, table(["Event", "Memory", "Sessions"], lost)]),
+  ];
+}
+
+function labelSection({ labels }: ReportInput): string[] {
+  const scoreRow = (build: string, score: LabelScore): Cell[] => [
+    build,
+    missedShare(score),
+    score.neededShown,
+    score.neededMissing,
+    score.somethingMissing,
+    score.eventGone,
+  ];
+  return [
+    "## Labelled moments",
+    `${labels.moments} moments drawn, ${labels.silent} of them silent in the old build. Passed over because there was no memory to offer: ${perEvent(labels.passedOver)}.`,
+    table(
+      [
+        "Build",
+        "Moments with a needed memory missing",
+        "Needed memories shown",
+        "Needed memories missing",
+        "Moments missing something else",
+        "Labels without their event",
+      ],
+      [scoreRow("Old", labels.old), scoreRow("New", labels.new)],
+    ),
+  ];
+}
+
+function matchSection({ matchRates, events, failed }: ReportInput): string[] {
+  const rates = inEventOrder(
+    MATCH_PERIODS.flatMap(({ period }) => matchRates.filter((rate) => rate.period === period)),
+  );
+  return [
+    "## How well the old build matches the past",
+    "Reproduced is the share of recorded lines that the old build shows again at the same event. Extra lines were shown by the old build only. Recorded lines not joined to a replayed event are outside the share, and the lines the old build shows at such an event count as extra.",
+    table(
+      ["Event", "Period", "Reproduced", "Extra", "Not joined"],
+      rates.map((rate) => [
+        rate.event,
+        rate.period,
+        rate.recorded === 0
+          ? "no rate, no recorded line joined"
+          : shareOf(rate.reproduced, rate.recorded),
+        rate.extra,
+        rate.notJoined,
+      ]),
+    ),
+    events.keptSince === undefined
+      ? "The store keeps no recall events to compare with."
+      : `The store keeps its recall events since ${events.keptSince}. Replayed and recorded events are compared from there.`,
+    table(
+      [
+        "Event",
+        "Replayed in the window",
+        "Replayed since then",
+        "Recorded since then",
+        "Failed, old",
+        "Failed, new",
+      ],
+      inEventOrder(events.counts).map((row) => [
+        row.event,
+        row.replayed,
+        row.replayedSinceKept,
+        row.recordedSinceKept,
+        failed.old[row.event],
+        failed.new[row.event],
+      ]),
+    ),
+  ];
+}
+
+export function renderReport(input: ReportInput): string {
+  const blocks = [
+    "# Replay of past recall",
+    "Past Claude Code sessions, replayed through an old and a new build of the plugin.",
+    ...inputSection(input),
+    ...beforeSection(input),
+    ...comparisonSection(input),
+    ...labelSection(input),
+    ...matchSection(input),
+    "## Known limits",
+    bullets(KNOWN_LIMITS),
+  ];
+  return `${blocks.join("\n\n")}\n`;
+}
