@@ -341,7 +341,7 @@ describe("collectEvents", () => {
 
   it("takes one start from two attachments", async () => {
     const memoryBlock = `<memory>\n${memoryLine(FIRST_ID)}\n</memory>`;
-    const { events } = await collect(
+    const { events, shown } = await collect(
       start("08:00:00", { toolUseID: "run-1" }),
       start("08:00:01", {
         type: "hook_additional_context",
@@ -353,6 +353,7 @@ describe("collectEvents", () => {
       start("08:02:00", { command: "command hook 3", stdout: memoryBlock, toolUseID: "run-2" }),
     );
     expect(events.map((event) => event.toolUseId)).toEqual(["run-1", "run-2"]);
+    expect(shown.map((lines) => lines.toolUseId)).toEqual(["run-2"]);
   });
 
   it("ignores a failure without an exit code, and a failure of another tool", async () => {

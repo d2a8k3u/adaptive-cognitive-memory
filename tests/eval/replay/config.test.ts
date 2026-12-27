@@ -196,6 +196,17 @@ describe("replayConfig", () => {
       }),
     ],
     [
+      "inside plugins/data beside the target of a symlinked transcript folder",
+      ({ root, profile }) => {
+        const alias = join(root, "alias");
+        symlinkSync(join(profile, "projects"), alias);
+        return {
+          REPLAY_TRANSCRIPTS: alias,
+          REPLAY_STORE: write(join(profile, "plugins", "data", "memory", DB_FILENAME)),
+        };
+      },
+    ],
+    [
       "inside plugins/data beside a symlinked transcript folder",
       ({ root, profile }) => {
         const other = join(root, "other-profile");
