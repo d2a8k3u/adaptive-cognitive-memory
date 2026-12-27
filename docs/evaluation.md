@@ -1,6 +1,6 @@
 # Evaluation
 
-How well recall works, measured at the host boundary. The numbers on this page come from one run of `npm run eval` and of the performance gates on 2026-11-25, on an Apple M4 Pro with Node 24.20.0. The [supersession, isolation and redaction](#supersession-isolation-and-redaction) numbers come from a run of `npm run eval` on 2026-12-27. [Rerun them](#rerun-the-evaluation) after any change to recall or the hooks.
+How well recall works, measured at the host boundary. The numbers on this page come from one run of `npm run eval` and of the performance gates on 2026-11-25, on an Apple M4 Pro with Node 24.20.0. The [supersession, isolation and redaction](#supersession-isolation-and-redaction) numbers and the failed-command row of [Tool recall](#tool-recall) come from runs of `npm run eval` on 2026-12-27. The chart still shows the 2026-11-25 run, including the earlier failed-command numbers. [Rerun them](#rerun-the-evaluation) after any change to recall or the hooks.
 
 ![Hit rate, share of right lines and injections on negative cases for prompt, pre-tool and failed-command recall, with 95% Wilson intervals](images/recall-quality.png)
 
@@ -45,9 +45,11 @@ The held-out negatives by kind: content-free prompts such as `ok` 0/30, off-topi
 |---|---|---|---|
 | Before Bash, Edit, Write and Read | 84.1% (58/69), 73.7 to 90.9 | 62.4% (68/109), 53.0 to 70.9 | 0/57, upper bound 6.3% |
 | Of which Read | 81.0% (17/21) | 58.3% (21/36) | 0/39 |
-| After a failed Bash command | 71.4% (10/14), 45.4 to 88.3 | 100% (10/10) | 0/43, upper bound 8.2% |
+| After a failed Bash command | 72.2% (13/18), 49.1 to 87.5 | 58.3% (14/24), 38.8 to 75.5 | 17.9% (7/39), 9.0 to 32.7 |
 
-Anchors that are directory prefixes or extensions (`internal/`, `.ts`) also match memories next to the right one, so before a tool call fewer than two thirds of the injected lines are the case's right memory. After a failed command, a memory comes back only through an anchor equal to a term of the error text. The four misses: two exception classes without an `Error` suffix (`LockNotAvailable`, `UniqueViolation`) that never become terms, a server that prints `Address already in use` without the `EADDRINUSE` code, and a lesson with no anchor. Six of the negative failures carry secrets in the error text.
+Anchors that are directory prefixes or extensions (`internal/`, `.ts`) also match memories next to the right one, so before a tool call fewer than two thirds of the injected lines are the case's right memory.
+
+After a failed command, a memory comes back through an anchor equal to a term of the error text or to the command. Matching the command is why 7 negative cases get a line, each the memory anchored on the failed command: a test that is meant to fail, for example, shows how to run the tests. The five misses: two exception classes without an `Error` suffix (`LockNotAvailable`, `UniqueViolation`) that never become terms, a server that prints `Address already in use` without the `EADDRINUSE` code, a lesson with no anchor, and a second failure of a command that had already shown its memory. Six of the negative failures carry secrets in the error text.
 
 ## Supersession, isolation and redaction
 
@@ -137,6 +139,15 @@ The results land in `eval-results/replay/`: `report.md`, `manifest.json`, `label
 | Only in the new build | The old build never showed it. With or without a verdict from the real session. |
 | Kept, first shown at another event | Both builds show it, first at different moments. These pairs are also in the kept rows. |
 
+Further tables count lines and events rather than pairs:
+
+| Table or row | Meaning |
+|---|---|
+| Lines by their own event | Lines that only one build shows, under the event that shows them, split by the verdict the memory got in that session. |
+| Events with a line | For each event type, how many events were replayed, at how many of them each build shows a line, and what share of its judged lines Claude marked not applicable. |
+| User rules never shown at a session start | Your user-scope constraints and preferences older than the window that no replayed session start shows. |
+| Labelled moments missed by one build only | In "Labelled moments", after you [label](#label-the-moments): the moments where one build misses a needed memory and the other does not. With fewer than 6 of them the row reads `no evidence`, because even a one-sided split that small can be chance. A line shown again changes no labelled moment, since the memory already counts as shown there. |
+
 The report gives no single score. A verdict is Claude's own opinion, a build that shows less raises the used share by itself, and a line only the new build shows has no verdict of its own.
 
 "How well the old build matches the past" gives the share of recorded lines that the old build shows again at the same event. It tells you how closely the replay reconstructs your sessions; it is not a pass mark. Where the share is low, trust the comparison for that event type less. An old build other than the one your sessions ran lowers it too.
@@ -190,6 +201,7 @@ Run the same command again to score your ticks. The report then says in how many
 
 - Work done after you took the copy is not replayed.
 - Both builds match against today's texts and anchors, because the store overwrites earlier versions.
+- A correct call that the newer checkpoint would have you save after a failed command is not in your copy, so the replay cannot show it coming back.
 - The transcripts hold no session start after a compaction, so recall at that moment is not measured.
 - Claude Code deletes transcripts after 30 days by default ([`cleanupPeriodDays`](https://code.claude.com/docs/en/settings-reference#cleanupperioddays)), so older sessions cannot be replayed.
 - Codex and OpenCode sessions are not replayed.

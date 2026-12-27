@@ -279,17 +279,17 @@ describe("recall docs", () => {
     );
   });
 
-  it("recall doc error recall section names the trigger, the anchor-only match, the once-per-head rule, the budget, redaction and an error code", () => {
+  it("recall doc error recall section names the trigger, the anchor match on a term or the command, the once-per-command rule, the budget, redaction and an error code", () => {
     const section = markdownSection(recall, "## Recall on a failed Bash command").join("\n");
 
     expect(section).toContain("`PostToolUseFailure`");
-    expect(section).toContain("only when one of its anchors equals a term");
+    expect(section).toContain("only when one of its anchors equals a term or the command");
     expect(section).toContain("its conflict key and keywords are not matched");
-    expect(section).toContain("once per session and command head");
+    expect(section).toContain("once per session and command");
+    expect(section).toContain("The first word of a longer command alone never recalls it");
     expect(section).toContain("`pretool_budget_tokens`");
     expect(section).toContain("redacted");
     expect(section).toContain("`SQLITE_BUSY`");
-    expect(section).toContain("command head alone never");
   });
 
   it("skill says to anchor an error lesson on its stable tokens or its command and that the first word of a longer command alone never recalls it", () => {

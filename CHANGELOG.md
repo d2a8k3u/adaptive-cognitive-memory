@@ -5,6 +5,8 @@
 - Breaking: `memory_store` refuses a new memory without `questions`, or without `abstract` when the first sentence of `content` is longer than 200 characters. The error names what to add, so repeat the same call with it. Import and existing memories are unchanged.
 - The checkpoint after a failed command that later passed asks for what was expected, what happened, why and the correct call for next time, with that command in `anchors` and with recall questions.
 - A failed or passed command is named by the last real command of the call: `for f in a b; do npm test; done` was `done` and is now `npm test`.
+- A line shown at session start comes back once, at the first prompt, tool call or failed command it matches.
+- A failed Bash command shows the memory anchored on that command, also one already shown earlier in the session, once per session and command: after a failed `git push origin main`, a memory anchored on `git push` comes back.
 
 ## 1.2.0 (2026-12-03)
 
