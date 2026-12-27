@@ -7,6 +7,7 @@ exports.keywordsProblem = keywordsProblem;
 exports.unanchoredWarning = unanchoredWarning;
 exports.redactedAnchorProblem = redactedAnchorProblem;
 exports.questionsProblem = questionsProblem;
+exports.broadAnchorFaults = broadAnchorFaults;
 exports.anchorsProblem = anchorsProblem;
 const branch_1 = require("./branch");
 const keys_1 = require("./keys");
@@ -33,6 +34,8 @@ exports.ANCHORS_MAX_ITEMS = 20;
 exports.ANCHOR_MAX_CHARS = 200;
 exports.QUESTIONS_MAX_ITEMS = 8;
 exports.QUESTION_MAX_CHARS = 200;
+const ANCHOR_USAGE_MIN_CALLS = 1000;
+const ANCHOR_MATCHES_MAX_PERCENT = 5;
 const NAMESPACE_SEPARATOR = ".";
 const WORD_SEPARATOR = " ";
 const ABSOLUTE_PATH_MARK = "/";
@@ -47,6 +50,7 @@ const QUESTIONS_SHAPE_MESSAGE = `questions must be a list of at most ${exports.Q
 exports.TOOL_STEP_KINDS = ["procedure", "constraint"];
 const UNANCHORED_WARNING = "this memory has no anchors, so it never comes back before a tool call; add the command head, path or tool name the lesson applies to with memory_update";
 const REDACTED_ANCHOR_FAULT = "contains a secret; anchors match raw tool input, so a redacted anchor never fires";
+const NARROWER_ANCHOR_REQUEST = "use a longer command head (git push), a project path or a file name, or leave it out";
 function isSingleToken(anchor) {
     return !WHITESPACE.test(anchor);
 }
@@ -152,6 +156,25 @@ function questionsProblem(value) {
     }
     return undefined;
 }
+function anchorReport(index, anchor, fault) {
+    return `anchors[${index}] ${JSON.stringify(anchor)} ${fault}`;
+}
+function matchesPerHundredCalls(matches, calls) {
+    return (Math.ceil((matches * 1000) / calls) / 10).toFixed(1);
+}
+function broadAnchorFaults(anchors, { calls, matches }) {
+    if (calls < ANCHOR_USAGE_MIN_CALLS) {
+        return [];
+    }
+    return anchors.flatMap((anchor, index) => {
+        const matched = matches.get(anchor) ?? 0;
+        return matched * 100 > calls * ANCHOR_MATCHES_MAX_PERCENT
+            ? [
+                anchorReport(index, anchor, `matches ${matchesPerHundredCalls(matched, calls)} of 100 recent tool calls, the limit is ${ANCHOR_MATCHES_MAX_PERCENT}: ${NARROWER_ANCHOR_REQUEST}`),
+            ]
+            : [];
+    });
+}
 function anchorsProblem(value) {
     if (!isAnchorList(value)) {
         return { field: "anchors", message: ANCHORS_SHAPE_MESSAGE };
@@ -159,7 +182,7 @@ function anchorsProblem(value) {
     for (const [index, anchor] of value.entries()) {
         const fault = anchorFault(value, index, anchor);
         if (fault !== undefined) {
-            return { field: "anchors", message: `anchors[${index}] ${JSON.stringify(anchor)} ${fault}` };
+            return { field: "anchors", message: anchorReport(index, anchor, fault) };
         }
     }
     return undefined;

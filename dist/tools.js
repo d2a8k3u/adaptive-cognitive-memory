@@ -16,6 +16,7 @@ const node_path_1 = require("node:path");
 const authoring_1 = require("./authoring");
 const cfg_1 = require("./cfg");
 const database_1 = require("./db/database");
+const events_1 = require("./db/events");
 const feedback_1 = require("./db/feedback");
 const listing_1 = require("./db/listing");
 const memories_1 = require("./db/memories");
@@ -321,14 +322,27 @@ function writesRow(env, input, projectId) {
             return true;
     }
 }
-function incompleteMemoryError(env, input, projectId) {
+function recordedBroadAnchorFaults(env, anchors) {
+    return (0, authoring_1.broadAnchorFaults)(anchors, (0, events_1.toolCallUsage)(env.db, anchors));
+}
+function correctionRequest(missing, broadFaults) {
+    const additions = missing.length === 0
+        ? []
+        : [`add ${missing.map((part) => MISSING_PART_REQUESTS[part]).join(" and ")}`];
+    const separator = broadFaults.length === 0 ? "," : ";";
+    return `${[...additions, ...broadFaults].join("; ")}${separator} then repeat the same call`;
+}
+function refusedWrite(env, input, projectId) {
     const missing = missingParts(input);
-    const [firstMissing] = missing;
-    if (firstMissing === undefined || !writesRow(env, input, projectId)) {
+    const nothingToCheck = missing.length === 0 && input.anchors.length === 0;
+    if (nothingToCheck || !writesRow(env, input, projectId)) {
         return undefined;
     }
-    const requests = missing.map((part) => MISSING_PART_REQUESTS[part]).join(" and ");
-    return fieldError(firstMissing, `nothing was stored: add ${requests}, then repeat the same call`);
+    const broad = recordedBroadAnchorFaults(env, input.anchors);
+    if (missing.length === 0 && broad.length === 0) {
+        return undefined;
+    }
+    return fieldError(missing[0] ?? "anchors", `nothing was stored: ${correctionRequest(missing, broad)}`);
 }
 async function memoryStore(deps, args) {
     const input = parseStoreArgs(args);
@@ -347,7 +361,7 @@ async function memoryStore(deps, args) {
     if (restated !== undefined) {
         return fieldError("content", `content restates a line of ${restated.source}, which every session already loads; store only what a future session could not re-derive from the code, git history or CLAUDE.md`);
     }
-    return rejectionsAsToolErrors(async () => incompleteMemoryError(deps.env, input, projectId) ??
+    return rejectionsAsToolErrors(async () => refusedWrite(deps.env, input, projectId) ??
         storeToolResult(await (0, memories_1.store)(deps.env, input, projectId), input));
 }
 async function memorySearch(deps, args) {
@@ -510,7 +524,12 @@ async function memoryUpdate(deps, args) {
         return projectId;
     }
     return rejectionsAsToolErrors(async () => {
-        const updated = await (0, memories_1.updateMemory)(deps.env, editableId(deps, projectId, id), edits);
+        const memoryId = editableId(deps, projectId, id);
+        const broad = recordedBroadAnchorFaults(deps.env, anchors ?? []);
+        if (broad.length > 0) {
+            return fieldError("anchors", `nothing was updated: ${correctionRequest([], broad)}`);
+        }
+        const updated = await (0, memories_1.updateMemory)(deps.env, memoryId, edits);
         return withUnanchoredWarning(updated, updated);
     });
 }

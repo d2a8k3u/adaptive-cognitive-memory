@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { readAutoMemory } from "./automemory";
 import { ticketId } from "./branch";
+import { callDigests } from "./breadth";
 import { FAILURE_GATE, PROMPT_GATE, PROMPT_MIN_WORDS, TOOL_GATE } from "./calibration";
 import { checkpoint, signalDetail } from "./capture";
 import { type Config, loadConfig } from "./cfg";
@@ -123,6 +124,14 @@ interface Selection {
   readonly budgetTokens: number;
   readonly degraded?: DegradedFlags;
   readonly anchors?: ReadonlyMap<string, string>;
+  readonly anchorDigests?: readonly string[];
+}
+
+interface RecallOutcome {
+  readonly event: RecallEventName;
+  readonly injectedIds: readonly string[];
+  readonly anchors?: ReadonlyMap<string, string>;
+  readonly anchorDigests?: readonly string[];
 }
 
 interface StartLocation {
@@ -192,13 +201,8 @@ function alreadyInjected(opened: OpenedDb, scope: HookScope): ReadonlySet<string
     : idsShownSinceStart(opened.db, { sessionId: scope.sessionId, now: scope.now });
 }
 
-function recordRecall(
-  opened: OpenedDb,
-  scope: HookScope,
-  event: RecallEventName,
-  injectedIds: readonly string[],
-  anchors?: ReadonlyMap<string, string>,
-): void {
+function recordRecall(opened: OpenedDb, scope: HookScope, recall: RecallOutcome): void {
+  const { event, injectedIds, anchors, anchorDigests } = recall;
   if (scope.sessionId !== undefined) {
     recordInjections(opened, {
       sessionId: scope.sessionId,
@@ -213,6 +217,7 @@ function recordRecall(
     event,
     at: scope.now,
     injected: injectedIds.length,
+    anchorDigests,
   });
 }
 
@@ -223,12 +228,22 @@ function injectAndRecord(opened: OpenedDb, scope: HookScope, selection: Selectio
     scope.profile.doctorInstruction,
     selection.degraded,
   );
-  recordRecall(opened, scope, selection.event, injection.injectedIds, selection.anchors);
+  recordRecall(opened, scope, {
+    event: selection.event,
+    injectedIds: injection.injectedIds,
+    anchors: selection.anchors,
+    anchorDigests: selection.anchorDigests,
+  });
   return injection.text;
 }
 
-function recordAbstention(opened: OpenedDb, scope: HookScope, event: RecallEventName): string {
-  recordRecall(opened, scope, event, []);
+function recordAbstention(
+  opened: OpenedDb,
+  scope: HookScope,
+  event: RecallEventName,
+  anchorDigests?: readonly string[],
+): string {
+  recordRecall(opened, scope, { event, injectedIds: [], anchorDigests });
   return "";
 }
 
@@ -483,7 +498,7 @@ async function toolRecall(
   lookup: ToolLookup | undefined,
 ): Promise<string> {
   if (lookup === undefined) {
-    return recordAbstention(opened, scope, "PreToolUse");
+    return recordAbstention(opened, scope, "PreToolUse", []);
   }
   const rows = await gatedToolRows(
     opened,
@@ -497,6 +512,7 @@ async function toolRecall(
     rows,
     budgetTokens: scope.config.pretoolBudgetTokens,
     anchors: matchedAnchors(rows),
+    anchorDigests: callDigests(lookup.anchors),
   });
 }
 
@@ -617,7 +633,7 @@ function claimAndRecord(
         at: scope.now,
       });
       const injectedIds = claimed ? injection.injectedIds : [];
-      recordRecall(opened, scope, "PostToolUseFailure", injectedIds, anchors);
+      recordRecall(opened, scope, { event: "PostToolUseFailure", injectedIds, anchors });
       return claimed ? injection.text : "";
     })
     .immediate();

@@ -24,6 +24,7 @@ import {
   memoryUpdate,
   type ToolDeps,
 } from "../src/tools";
+import { recordToolCalls } from "./fixtures/toolcalls";
 
 const vecState = vi.hoisted(() => ({ failGetLoadablePath: false }));
 
@@ -118,6 +119,16 @@ function questionVectorCount(deps: ToolDeps, memoryId: string): number {
     .prepare("SELECT count(*) FROM questions_vec WHERE memory_id = ?")
     .pluck()
     .get(memoryId) as number;
+}
+
+function storedState(deps: ToolDeps) {
+  const rowsOf = (table: string) => deps.env.db.prepare(`SELECT * FROM ${table}`).all();
+  return {
+    memories: rowsOf("memories"),
+    passageVectors: rowsOf("memories_vec"),
+    questionVectors: rowsOf("questions_vec"),
+    embedded: [...embedState.passageInputs],
+  };
 }
 
 function storeArgs(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -886,16 +897,6 @@ describe("tools", () => {
     const FIRST_SENTENCE_AT_THE_CAP = `${"a".repeat(199)}. ${LATER_SENTENCE}`;
     const FIRST_SENTENCE_OVER_THE_CAP = `${"a".repeat(200)}. ${LATER_SENTENCE}`;
 
-    function storedState(deps: ToolDeps) {
-      const rowsOf = (table: string) => deps.env.db.prepare(`SELECT * FROM ${table}`).all();
-      return {
-        memories: rowsOf("memories"),
-        passageVectors: rowsOf("memories_vec"),
-        questionVectors: rowsOf("questions_vec"),
-        embedded: [...embedState.passageInputs],
-      };
-    }
-
     function refusedField(outcome: unknown): string | undefined {
       return isToolError(outcome) ? outcome.error.field : "accepted";
     }
@@ -1065,6 +1066,103 @@ describe("tools", () => {
       const updated = await memoryUpdate(deps, { id: outcome.result.id, [field]: value });
 
       expect(updated).toMatchObject({ id: outcome.result.id, [field]: value, questions: [] });
+    });
+  });
+
+  describe("broad anchors", () => {
+    const GIT_IN_12_OF_100_CALLS = { calls: 1_000, matching: 120, anchor: "git" };
+    const broadGit = (index: number) =>
+      `anchors[${index}] "git" matches 12.0 of 100 recent tool calls, the limit is 5: use a longer command head (git push), a project path or a file name, or leave it out`;
+
+    it.each([
+      { name: "no resolution", resolutionFor: () => undefined },
+      { name: "ADD", resolutionFor: () => ({ action: "ADD" }) },
+      { name: "UPDATE", resolutionFor: (target: string) => ({ action: "UPDATE", target }) },
+      { name: "SUPERSEDE", resolutionFor: (target: string) => ({ action: "SUPERSEDE", target }) },
+    ])("refuses a broad anchor on $name and writes nothing", async ({ resolutionFor }) => {
+      const deps = openDeps();
+      const target = await storedId(deps, storeArgs());
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+      const before = storedState(deps);
+
+      const outcome = await memoryStore(
+        deps,
+        storeArgs({
+          content: "Roll back by redeploying the previous tag.",
+          anchors: ["scripts/release.sh", "git"],
+          resolution: resolutionFor(target),
+        }),
+      );
+
+      expect(outcome).toEqual({
+        error: {
+          field: "anchors",
+          message: `nothing was stored: ${broadGit(1)}; then repeat the same call`,
+        },
+      });
+      expect(storedState(deps)).toEqual(before);
+    });
+
+    it("names missing questions and a broad anchor in one answer", async () => {
+      const deps = openDeps();
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+      const refusable = storeArgs({ anchors: ["git"], questions: undefined });
+
+      const refused = await memoryStore(deps, refusable);
+      const corrected = await memoryStore(deps, {
+        ...refusable,
+        anchors: ["git push"],
+        questions: ["How is a deploy rolled back?"],
+      });
+
+      expect(refused).toEqual({
+        error: {
+          field: "questions",
+          message: `nothing was stored: add questions (3 to 6 short prompts a user would type when this memory matters, in English and the user's language); ${broadGit(0)}; then repeat the same call`,
+        },
+      });
+      expect(corrected).toEqual({ id: expect.any(String), action: "created" });
+    });
+
+    it("does not check what writes no row", async () => {
+      const deps = openDeps();
+      const broad = storeArgs({ anchors: ["git"] });
+      const id = await storedId(deps, broad);
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+
+      const known = await memoryStore(deps, {
+        ...broad,
+        content: "Roll back by redeploying the previous tag.",
+        resolution: { action: "NOOP", target: id },
+      });
+      const repeated = await memoryStore(deps, broad);
+
+      expect([known, repeated]).toEqual(Array(2).fill({ id, action: "noop" }));
+    });
+
+    it("refuses broad anchors on update, only when anchors are given", async () => {
+      const deps = openDeps();
+      const id = await storedId(deps, storeArgs({ anchors: ["git"] }));
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+
+      const renamed = await memoryUpdate(deps, { id, title: "renamed rollback" });
+      const before = storedState(deps);
+      const refused = await memoryUpdate(deps, {
+        id,
+        title: "renamed again",
+        anchors: ["git", "scripts/release.sh"],
+      });
+      const unknown = await memoryUpdate(deps, { id: "01J8UNKNOWN", anchors: ["git"] });
+
+      expect(renamed).toMatchObject({ id, title: "renamed rollback", anchors: ["git"] });
+      expect(refused).toEqual({
+        error: {
+          field: "anchors",
+          message: `nothing was updated: ${broadGit(0)}; then repeat the same call`,
+        },
+      });
+      expect(unknown).toEqual({ error: { message: expect.stringContaining("01J8UNKNOWN") } });
+      expect(storedState(deps)).toEqual(before);
     });
   });
 

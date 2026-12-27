@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { anchorDigest } from "../src/breadth";
 import { type Config, loadConfig } from "../src/cfg";
 import { type OpenedDb, openDatabase } from "../src/db/database";
 import { recordInjections } from "../src/db/injections";
@@ -290,6 +291,26 @@ function recallEvents(config: Config): RecallEventRow[] {
     return opened.db
       .prepare("SELECT session_id AS sessionId, event, injected FROM recall_events ORDER BY id")
       .all() as RecallEventRow[];
+  } finally {
+    opened.db.close();
+  }
+}
+
+interface RecordedDigests {
+  event: string;
+  digests: string[] | null;
+}
+
+function recordedDigests(config: Config): RecordedDigests[] {
+  const opened = openDatabase(config);
+  try {
+    const rows = opened.db
+      .prepare("SELECT event, anchor_digests AS stored FROM recall_events ORDER BY id")
+      .all() as { event: string; stored: string | null }[];
+    return rows.map(({ event, stored }) => ({
+      event,
+      digests: stored === null ? null : (JSON.parse(stored) as string[]),
+    }));
   } finally {
     opened.db.close();
   }
@@ -1086,6 +1107,53 @@ describe("hooks recall events", () => {
       { sessionId: "session-events", event: "PreToolUse", injected: 1 },
       { sessionId: null, event: "PreToolUse", injected: 0 },
     ]);
+  });
+
+  it("records hashes for every tool call and no text", async () => {
+    const { env, config } = freshEnv();
+    await seedMemories(config, RECALL_GATED_SEEDS);
+    const base = { cwd: CWD, session_id: "session-hashes" };
+    const toolCall = (toolName: string, toolInput: HookFields) => ({
+      ...base,
+      hook_event_name: "PreToolUse",
+      tool_name: toolName,
+      tool_input: toolInput,
+    });
+
+    for (const input of [
+      { ...base, hook_event_name: "SessionStart", source: "startup" },
+      { ...base, hook_event_name: "UserPromptSubmit", prompt: "ok" },
+      toolCall("Bash", { command: "pytest -q tests/test_refund.py" }),
+      toolCall("Bash", { command: "make build" }),
+      toolCall("Read", { file_path: join(CWD, "src/billing/tax.ts") }),
+      toolCall("Bash", {}),
+    ]) {
+      expect((await spawnHook(env, JSON.stringify(input))).stderr).toBe("");
+    }
+    await spawnHook(env, bashEvent("session-hashes", "pytest -q", "failed"));
+
+    const recorded = recordedDigests(config);
+    const hashed = (...anchors: readonly string[]) => anchors.map(anchorDigest);
+    expect(recorded).toEqual([
+      { event: "SessionStart", digests: null },
+      { event: "UserPromptSubmit", digests: null },
+      {
+        event: "PreToolUse",
+        digests: hashed("tests/test_refund.py", "tests/test_refund.py/", "pytest -q", "pytest"),
+      },
+      { event: "PreToolUse", digests: hashed("make build", "make") },
+      {
+        event: "PreToolUse",
+        digests: hashed("src/billing/tax.ts", "tax.ts", "src/billing/", "src/", ".ts", "Read"),
+      },
+      { event: "PreToolUse", digests: [] },
+      { event: "PostToolUseFailure", digests: null },
+    ]);
+    expect(
+      recorded
+        .flatMap(({ digests }) => digests ?? [])
+        .filter((text) => !/^[0-9a-f]{12}$/.test(text)),
+    ).toEqual([]);
   });
 
   it("prunes recall events to the newest 10,000 and drops session history older than 30 days at session start", async () => {

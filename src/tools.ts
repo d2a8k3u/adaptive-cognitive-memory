@@ -3,6 +3,7 @@ import {
   ANCHOR_MAX_CHARS,
   ANCHORS_MAX_ITEMS,
   type AuthoringProblem,
+  broadAnchorFaults,
   CONFLICT_KEY_MAX_CHARS,
   CONFLICT_KEY_PATTERN,
   conflictKeyProblem,
@@ -19,6 +20,7 @@ import {
   TITLE_MAX_CHARS,
 } from "./cfg";
 import { isStorageRejection } from "./db/database";
+import { toolCallUsage } from "./db/events";
 import { type FeedbackMemory, recordFeedback } from "./db/feedback";
 import {
   LIST_LIMIT_DEFAULT,
@@ -491,18 +493,40 @@ function writesRow(env: MemoryEnv, input: StoreInput, projectId: string): boolea
   }
 }
 
-function incompleteMemoryError(
+function recordedBroadAnchorFaults(env: MemoryEnv, anchors: readonly string[]): readonly string[] {
+  return broadAnchorFaults(anchors, toolCallUsage(env.db, anchors));
+}
+
+function correctionRequest(
+  missing: readonly CompletenessField[],
+  broadFaults: readonly string[],
+): string {
+  const additions =
+    missing.length === 0
+      ? []
+      : [`add ${missing.map((part) => MISSING_PART_REQUESTS[part]).join(" and ")}`];
+  const separator = broadFaults.length === 0 ? "," : ";";
+  return `${[...additions, ...broadFaults].join("; ")}${separator} then repeat the same call`;
+}
+
+function refusedWrite(
   env: MemoryEnv,
   input: StoreInput,
   projectId: string,
 ): ToolErrorValue | undefined {
   const missing = missingParts(input);
-  const [firstMissing] = missing;
-  if (firstMissing === undefined || !writesRow(env, input, projectId)) {
+  const nothingToCheck = missing.length === 0 && input.anchors.length === 0;
+  if (nothingToCheck || !writesRow(env, input, projectId)) {
     return undefined;
   }
-  const requests = missing.map((part) => MISSING_PART_REQUESTS[part]).join(" and ");
-  return fieldError(firstMissing, `nothing was stored: add ${requests}, then repeat the same call`);
+  const broad = recordedBroadAnchorFaults(env, input.anchors);
+  if (missing.length === 0 && broad.length === 0) {
+    return undefined;
+  }
+  return fieldError(
+    missing[0] ?? "anchors",
+    `nothing was stored: ${correctionRequest(missing, broad)}`,
+  );
 }
 
 export async function memoryStore(
@@ -531,7 +555,7 @@ export async function memoryStore(
   }
   return rejectionsAsToolErrors(
     async () =>
-      incompleteMemoryError(deps.env, input, projectId) ??
+      refusedWrite(deps.env, input, projectId) ??
       storeToolResult(await store(deps.env, input, projectId), input),
   );
 }
@@ -735,7 +759,12 @@ export async function memoryUpdate(
     return projectId;
   }
   return rejectionsAsToolErrors(async () => {
-    const updated = await updateMemory(deps.env, editableId(deps, projectId, id), edits);
+    const memoryId = editableId(deps, projectId, id);
+    const broad = recordedBroadAnchorFaults(deps.env, anchors ?? []);
+    if (broad.length > 0) {
+      return fieldError("anchors", `nothing was updated: ${correctionRequest([], broad)}`);
+    }
+    const updated = await updateMemory(deps.env, memoryId, edits);
     return withUnanchoredWarning(updated, updated);
   });
 }

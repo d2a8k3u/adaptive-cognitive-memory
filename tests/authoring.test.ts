@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   anchorsProblem,
+  broadAnchorFaults,
   CONFLICT_KEY_NAMESPACES,
   conflictKeyProblem,
   keywordsProblem,
@@ -163,6 +164,41 @@ describe("anchorsProblem", () => {
       expect(p95).toBeLessThanOrEqual(ANCHOR_CHECK_P95_CAP_MS);
     },
   );
+});
+
+describe("broadAnchorFaults", () => {
+  const broadFault = (index: number, anchor: string, rate: string) =>
+    `anchors[${index}] "${anchor}" matches ${rate} of 100 recent tool calls, the limit is 5: use a longer command head (git push), a project path or a file name, or leave it out`;
+
+  it.each([
+    { calls: 999, matches: 999, rate: undefined },
+    { calls: 1_000, matches: 50, rate: undefined },
+    { calls: 1_000, matches: 51, rate: "5.1" },
+    { calls: 1_000, matches: 54, rate: "5.4" },
+    { calls: 1_000, matches: 120, rate: "12.0" },
+    { calls: 100_000, matches: 5_001, rate: "5.1" },
+  ])("$matches matches in $calls calls: $rate", ({ calls, matches, rate }) => {
+    const usage = { calls, matches: new Map([["git", matches]]) };
+
+    expect(broadAnchorFaults(["git"], usage)).toEqual(
+      rate === undefined ? [] : [broadFault(0, "git", rate)],
+    );
+  });
+
+  it("names every broad anchor by its own index and none without a count", () => {
+    const usage = {
+      calls: 1_000,
+      matches: new Map([
+        ["Bash", 700],
+        ["git", 120],
+      ]),
+    };
+
+    expect(broadAnchorFaults(["Bash", "scripts/release.sh", "git"], usage)).toEqual([
+      broadFault(0, "Bash", "70.0"),
+      broadFault(2, "git", "12.0"),
+    ]);
+  });
 });
 
 describe("redactedAnchorProblem", () => {
