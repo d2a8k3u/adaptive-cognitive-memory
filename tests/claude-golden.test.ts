@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DB_FILENAME, DEFAULT_DATA_DIR_SEGMENTS } from "../src/cfg";
-import { openDatabase } from "../src/db/database";
+import type { OpenedDb, openDatabase } from "../src/db/database";
 import { embedPassage } from "../src/embeddings";
 import { resolveProjectId } from "../src/ids";
 import { storeNotice, writeMovedMarker } from "../src/storelocation";
 import { testModelCacheDir, testModelEnv } from "../vitest.config";
 import { extractEngine } from "./baseline-engine";
+import { functionsOf } from "./eval/replay/engine";
 import { type ProcessResult, runProcess, seedConfig } from "./fixtures/seed";
 
 const BASELINE_COMMIT = "e573fbf893b9196ff7ba0ee9937b5d6021b4a529";
@@ -21,7 +22,8 @@ const GOLDEN_CACHE = join(
   "golden-baseline",
 );
 const BASELINE_ROOT = join(GOLDEN_CACHE, BASELINE_COMMIT);
-const BASELINE_HOOKS = join(BASELINE_ROOT, "dist", "hooks.js");
+const BASELINE_DIST = join(BASELINE_ROOT, "dist");
+const BASELINE_HOOKS = join(BASELINE_DIST, "hooks.js");
 const CURRENT_HOOKS = join(process.cwd(), "dist", "hooks.js");
 const HOOK_KILL_MS = 25_000;
 const SCENARIO_TIMEOUT_MS = 90_000;
@@ -271,8 +273,13 @@ const SEED_HISTORY: readonly Record<string, unknown>[] = [
 const SEED_DIR = mkdtempSync(join(tmpdir(), "acm-golden-seed-"));
 const EMPTY_STORE_DIR = mkdtempSync(join(tmpdir(), "acm-golden-empty-"));
 
+function openBaselineStore(dir: string): OpenedDb {
+  const open = functionsOf(BASELINE_DIST)<typeof openDatabase>("db/database.js", "openDatabase");
+  return open(seedConfig(dir, testModelCacheDir));
+}
+
 async function seedStore(): Promise<void> {
-  const opened = openDatabase(seedConfig(SEED_DIR, testModelCacheDir));
+  const opened = openBaselineStore(SEED_DIR);
   try {
     const insert = opened.db.prepare(
       `INSERT INTO memories (id, type, kind, anchors, scope, project_id, title, abstract, content, importance, superseded_by, created_at, updated_at)
@@ -312,7 +319,7 @@ async function seedStore(): Promise<void> {
 }
 
 function settleStore(dir: string): void {
-  const opened = openDatabase(seedConfig(dir, testModelCacheDir));
+  const opened = openBaselineStore(dir);
   try {
     opened.db.pragma("wal_checkpoint(TRUNCATE)");
   } finally {

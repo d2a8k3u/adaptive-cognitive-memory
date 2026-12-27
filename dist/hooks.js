@@ -75,13 +75,14 @@ function alreadyInjected(opened, scope) {
         ? new Set()
         : (0, injections_1.idsShownSinceStart)(opened.db, { sessionId: scope.sessionId, now: scope.now });
 }
-function recordRecall(opened, scope, event, injectedIds) {
+function recordRecall(opened, scope, event, injectedIds, anchors) {
     if (scope.sessionId !== undefined) {
         (0, injections_1.recordInjections)(opened, {
             sessionId: scope.sessionId,
             event,
             at: scope.now,
             memoryIds: injectedIds,
+            anchors,
         });
     }
     (0, events_1.recordRecallEvent)(opened.db, {
@@ -93,7 +94,7 @@ function recordRecall(opened, scope, event, injectedIds) {
 }
 function injectAndRecord(opened, scope, selection) {
     const injection = (0, inject_1.renderInjection)(selection.rows, selection.budgetTokens, scope.profile.doctorInstruction, selection.degraded);
-    recordRecall(opened, scope, selection.event, injection.injectedIds);
+    recordRecall(opened, scope, selection.event, injection.injectedIds, selection.anchors);
     return injection.text;
 }
 function recordAbstention(opened, scope, event) {
@@ -279,10 +280,12 @@ async function toolRecall(opened, scope, projectId, lookup) {
     if (lookup === undefined) {
         return recordAbstention(opened, scope, "PreToolUse");
     }
+    const rows = await gatedToolRows(opened, scope, projectId, lookup, calibration_1.TOOL_GATE, alreadyInjected(opened, scope));
     return injectAndRecord(opened, scope, {
         event: "PreToolUse",
-        rows: await gatedToolRows(opened, scope, projectId, lookup, calibration_1.TOOL_GATE, alreadyInjected(opened, scope)),
+        rows,
         budgetTokens: scope.config.pretoolBudgetTokens,
+        anchors: (0, gate_1.matchedAnchors)(rows),
     });
 }
 function toolDirectory(target, scope) {
@@ -374,7 +377,7 @@ function commandPassedText(scope, toolInput) {
     }
     return silently(scope.config, ({ db }) => (0, signals_1.resolveCommand)(db, { sessionId, head, at: now }));
 }
-function claimAndRecord(opened, scope, failure, injection) {
+function claimAndRecord(opened, scope, failure, injection, anchors) {
     return opened.db
         .transaction(() => {
         const claimed = (0, failures_1.claimFailureRecall)(opened.db, {
@@ -382,7 +385,8 @@ function claimAndRecord(opened, scope, failure, injection) {
             head: failure.head,
             at: scope.now,
         });
-        recordRecall(opened, scope, "PostToolUseFailure", claimed ? injection.injectedIds : []);
+        const injectedIds = claimed ? injection.injectedIds : [];
+        recordRecall(opened, scope, "PostToolUseFailure", injectedIds, anchors);
         return claimed ? injection.text : "";
     })
         .immediate();
@@ -399,7 +403,7 @@ async function failureRecall(opened, scope, failure) {
     if (injection.injectedIds.length === 0) {
         return recordAbstention(opened, scope, "PostToolUseFailure");
     }
-    return claimAndRecord(opened, scope, failure, injection);
+    return claimAndRecord(opened, scope, failure, injection, (0, gate_1.matchedAnchors)(rows));
 }
 function failedToolText(scope, action) {
     const head = action.interrupted ? undefined : signalHead(action.toolInput);

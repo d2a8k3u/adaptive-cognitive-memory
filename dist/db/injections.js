@@ -56,14 +56,15 @@ function recordInjections(store, record) {
     if (record.memoryIds.length === 0) {
         return;
     }
-    const insert = db.prepare("INSERT INTO injections (session_id, memory_id, event, at) VALUES (?, ?, ?, ?)");
+    const insert = db.prepare("INSERT INTO injections (session_id, memory_id, event, at, anchor) VALUES (?, ?, ?, ?, ?)");
     const countFirstInjection = db.prepare("UPDATE memories SET injection_count = injection_count + 1, last_injected_at = ? WHERE id = ?");
     const stampReinjection = db.prepare("UPDATE memories SET last_injected_at = ? WHERE id = ?");
     db.transaction(() => {
         const earlier = sessionInjectedIds(db, record.sessionId);
         const firstInSession = record.memoryIds.filter((memoryId) => !earlier.has(memoryId));
         for (const memoryId of record.memoryIds) {
-            insert.run(record.sessionId, memoryId, record.event, record.at);
+            const anchor = record.anchors?.get(memoryId) ?? null;
+            insert.run(record.sessionId, memoryId, record.event, record.at, anchor);
             const stamp = earlier.has(memoryId) ? stampReinjection : countFirstInjection;
             stamp.run(record.at, memoryId);
         }

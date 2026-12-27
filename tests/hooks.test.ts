@@ -292,6 +292,23 @@ function recallEvents(config: Config): RecallEventRow[] {
   }
 }
 
+interface ShownLine {
+  event: string;
+  memoryId: string;
+  anchor: string | null;
+}
+
+function shownLines(config: Config): ShownLine[] {
+  const opened = openDatabase(config);
+  try {
+    return opened.db
+      .prepare("SELECT event, memory_id AS memoryId, anchor FROM injections ORDER BY rowid")
+      .all() as ShownLine[];
+  } finally {
+    opened.db.close();
+  }
+}
+
 const CWD = realpathSync(mkdtempSync(join(tmpdir(), "acm-hooks-project-")));
 const PROJECT_ID = resolveProjectId(CWD);
 
@@ -800,8 +817,7 @@ describe("hooks pre-tool-use", () => {
     expect(estimateTokens(context)).toBeLessThanOrEqual(300);
   });
 
-  it("shows the closest of two matches when the budget holds one", async () => {
-    const { env, config } = freshEnv({ CLAUDE_PLUGIN_OPTION_PRETOOL_BUDGET_TOKENS: "100" });
+  describe("with two matches and a budget for one", () => {
     const olderOnExtension = "01J8GZSQHOOKCLOSEST000OLDER";
     const newerOnPath = "01J8GZSQHOOKCLOSEST001NEWER";
     const procedure = {
@@ -815,25 +831,126 @@ describe("hooks pre-tool-use", () => {
       content: "body of the component rule",
       importance: 0.5,
     } as const;
+
+    async function editBothMatch(): Promise<{ result: HookResult; config: Config }> {
+      const { env, config } = freshEnv({ CLAUDE_PLUGIN_OPTION_PRETOOL_BUDGET_TOKENS: "100" });
+      await seedMemories(config, [
+        { ...procedure, id: olderOnExtension, anchors: [".vue"] },
+        { ...procedure, id: newerOnPath, anchors: ["src/a/b.vue"] },
+      ]);
+      const result = await spawnHook(
+        env,
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          cwd: CWD,
+          session_id: "session-closest",
+          tool_name: "Edit",
+          tool_input: { file_path: join(CWD, "src/a/b.vue") },
+        }),
+      );
+      return { result, config };
+    }
+
+    it("shows the closest of two matches when the budget holds one", async () => {
+      const { result } = await editBothMatch();
+
+      const context = injectedContext(result, "PreToolUse");
+      expect([olderOnExtension, newerOnPath].filter((id) => context.includes(id))).toEqual([
+        newerOnPath,
+      ]);
+    });
+
+    it("stores nothing for a match the budget cut", async () => {
+      const { config } = await editBothMatch();
+
+      expect(shownLines(config)).toEqual([
+        { event: "PreToolUse", memoryId: newerOnPath, anchor: "src/a/b.vue" },
+      ]);
+    });
+  });
+
+  it("stores the closest matching anchor of a tool line", async () => {
+    const { env, config } = freshEnv();
+    const pushProcedure = "01J8GZSQHOOKANCHOR0000PUSH";
     await seedMemories(config, [
-      { ...procedure, id: olderOnExtension, anchors: [".vue"] },
-      { ...procedure, id: newerOnPath, anchors: ["src/a/b.vue"] },
+      {
+        id: pushProcedure,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "procedural",
+        kind: "procedure",
+        anchors: ["git", "git push"],
+        title: "push rule",
+        abstract: "rebase on the main branch before every push",
+        content: "body of the push rule",
+        importance: 0.5,
+      },
     ]);
 
-    const result = await spawnHook(
+    await spawnHook(
       env,
       JSON.stringify({
         hook_event_name: "PreToolUse",
         cwd: CWD,
-        session_id: "session-closest",
-        tool_name: "Edit",
-        tool_input: { file_path: join(CWD, "src/a/b.vue") },
+        session_id: "session-anchor",
+        tool_name: "Bash",
+        tool_input: { command: "git push origin main" },
       }),
     );
 
-    const context = injectedContext(result, "PreToolUse");
-    expect([olderOnExtension, newerOnPath].filter((id) => context.includes(id))).toEqual([
-      newerOnPath,
+    expect(shownLines(config)).toEqual([
+      { event: "PreToolUse", memoryId: pushProcedure, anchor: "git push" },
+    ]);
+  });
+});
+
+describe("hooks shown lines without a trigger", () => {
+  it("stores no anchor for start and prompt lines", async () => {
+    const { env, config } = freshEnv();
+    const constraint = "01J8GZSQHOOKNOANCHOR0START";
+    const procedure = "01J8GZSQHOOKNOANCHOR0PROMP";
+    await seedMemories(config, [
+      {
+        id: constraint,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "semantic",
+        kind: "constraint",
+        anchors: ["git push"],
+        title: "release branch",
+        abstract: "release only from the main branch",
+        content: "body of the release rule",
+        importance: 0.5,
+      },
+      {
+        id: procedure,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "procedural",
+        kind: "procedure",
+        anchors: ["deploy"],
+        title: "deploy steps",
+        abstract: "blue green deploy needs the maintenance flag",
+        content: "body of the deploy steps",
+        importance: 0.7,
+        vector: true,
+      },
+    ]);
+
+    await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "SessionStart",
+        source: "startup",
+        cwd: CWD,
+        session_id: "session-no-anchor",
+      }),
+    );
+    await spawnHook(env, promptEvent("session-no-anchor", "how do we deploy blue green here"));
+
+    expect(shownLines(config)).toEqual([
+      { event: "SessionStart", memoryId: constraint, anchor: null },
+      { event: "UserPromptSubmit", memoryId: procedure, anchor: null },
     ]);
   });
 });

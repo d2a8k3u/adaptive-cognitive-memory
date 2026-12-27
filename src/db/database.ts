@@ -17,6 +17,7 @@ import {
   schemaV6Ddl,
   schemaV7Ddl,
   schemaV9Ddl,
+  schemaV10Ddl,
   vecTableDdl,
 } from "./schema";
 import { recordTransition } from "./transitions";
@@ -55,6 +56,7 @@ const migrationSteps: readonly MigrationStep[] = [
   { version: 7, apply: (db) => execAll(db, schemaV7Ddl) },
   { version: 8, apply: (db) => reactivateUnusedDemotions(db, PINNED_EXEMPTION, nowIso()) },
   { version: 9, apply: migrateToV9 },
+  { version: 10, apply: (db) => execAll(db, schemaV10Ddl) },
 ];
 
 interface DemotionRepair {

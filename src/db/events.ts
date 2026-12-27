@@ -9,6 +9,10 @@ export const RECALL_EVENT_NAMES = [
 
 export type RecallEventName = (typeof RECALL_EVENT_NAMES)[number];
 
+export const TRIGGER_EVENTS = ["PreToolUse", "PostToolUseFailure"] as const;
+
+export type TriggerEvent = (typeof TRIGGER_EVENTS)[number];
+
 export interface RecallEvent {
   readonly sessionId: string | undefined;
   readonly event: RecallEventName;

@@ -7,6 +7,7 @@ export interface InjectionRecord {
   readonly event: string;
   readonly at: string;
   readonly memoryIds: readonly string[];
+  readonly anchors?: ReadonlyMap<string, string>;
 }
 
 export interface SessionMoment {
@@ -76,7 +77,7 @@ export function recordInjections(store: StateStore, record: InjectionRecord): vo
     return;
   }
   const insert = db.prepare(
-    "INSERT INTO injections (session_id, memory_id, event, at) VALUES (?, ?, ?, ?)",
+    "INSERT INTO injections (session_id, memory_id, event, at, anchor) VALUES (?, ?, ?, ?, ?)",
   );
   const countFirstInjection = db.prepare(
     "UPDATE memories SET injection_count = injection_count + 1, last_injected_at = ? WHERE id = ?",
@@ -86,7 +87,8 @@ export function recordInjections(store: StateStore, record: InjectionRecord): vo
     const earlier = sessionInjectedIds(db, record.sessionId);
     const firstInSession = record.memoryIds.filter((memoryId) => !earlier.has(memoryId));
     for (const memoryId of record.memoryIds) {
-      insert.run(record.sessionId, memoryId, record.event, record.at);
+      const anchor = record.anchors?.get(memoryId) ?? null;
+      insert.run(record.sessionId, memoryId, record.event, record.at, anchor);
       const stamp = earlier.has(memoryId) ? stampReinjection : countFirstInjection;
       stamp.run(record.at, memoryId);
     }

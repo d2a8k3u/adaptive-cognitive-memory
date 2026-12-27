@@ -29,6 +29,7 @@ import {
 import { recordVerdicts } from "./db/verdicts";
 import { failureLookup, failureSignature } from "./failure";
 import {
+  matchedAnchors,
   type RecalledMemory,
   selectPromptMemories,
   selectToolMemories,
@@ -121,6 +122,7 @@ interface Selection {
   readonly rows: readonly RecalledMemory[];
   readonly budgetTokens: number;
   readonly degraded?: DegradedFlags;
+  readonly anchors?: ReadonlyMap<string, string>;
 }
 
 interface StartLocation {
@@ -195,6 +197,7 @@ function recordRecall(
   scope: HookScope,
   event: RecallEventName,
   injectedIds: readonly string[],
+  anchors?: ReadonlyMap<string, string>,
 ): void {
   if (scope.sessionId !== undefined) {
     recordInjections(opened, {
@@ -202,6 +205,7 @@ function recordRecall(
       event,
       at: scope.now,
       memoryIds: injectedIds,
+      anchors,
     });
   }
   recordRecallEvent(opened.db, {
@@ -219,7 +223,7 @@ function injectAndRecord(opened: OpenedDb, scope: HookScope, selection: Selectio
     scope.profile.doctorInstruction,
     selection.degraded,
   );
-  recordRecall(opened, scope, selection.event, injection.injectedIds);
+  recordRecall(opened, scope, selection.event, injection.injectedIds, selection.anchors);
   return injection.text;
 }
 
@@ -483,17 +487,19 @@ async function toolRecall(
   if (lookup === undefined) {
     return recordAbstention(opened, scope, "PreToolUse");
   }
+  const rows = await gatedToolRows(
+    opened,
+    scope,
+    projectId,
+    lookup,
+    TOOL_GATE,
+    alreadyInjected(opened, scope),
+  );
   return injectAndRecord(opened, scope, {
     event: "PreToolUse",
-    rows: await gatedToolRows(
-      opened,
-      scope,
-      projectId,
-      lookup,
-      TOOL_GATE,
-      alreadyInjected(opened, scope),
-    ),
+    rows,
     budgetTokens: scope.config.pretoolBudgetTokens,
+    anchors: matchedAnchors(rows),
   });
 }
 
@@ -604,6 +610,7 @@ function claimAndRecord(
   scope: HookScope,
   failure: CommandFailure,
   injection: Injection,
+  anchors: ReadonlyMap<string, string>,
 ): string {
   return opened.db
     .transaction(() => {
@@ -612,7 +619,8 @@ function claimAndRecord(
         head: failure.head,
         at: scope.now,
       });
-      recordRecall(opened, scope, "PostToolUseFailure", claimed ? injection.injectedIds : []);
+      const injectedIds = claimed ? injection.injectedIds : [];
+      recordRecall(opened, scope, "PostToolUseFailure", injectedIds, anchors);
       return claimed ? injection.text : "";
     })
     .immediate();
@@ -646,7 +654,7 @@ async function failureRecall(
   if (injection.injectedIds.length === 0) {
     return recordAbstention(opened, scope, "PostToolUseFailure");
   }
-  return claimAndRecord(opened, scope, failure, injection);
+  return claimAndRecord(opened, scope, failure, injection, matchedAnchors(rows));
 }
 
 function failedToolText(scope: HookScope, action: CommandFailedAction): Promise<string> {

@@ -357,6 +357,29 @@ describe("PostToolUseFailure recall", () => {
     },
   );
 
+  it("stores the matched error term, or the command when no term matched", async () => {
+    const env = freshEnv();
+    seedRows(env, [
+      { id: MISSING_MODULE_ROW, anchors: ["node server.js", "express"] },
+      { id: COMMAND_ROW, anchors: ["node server.js"] },
+    ]);
+
+    await failure(env, {
+      sessionId: "anchor-session",
+      command: "node server.js",
+      error: MISSING_MODULE_ERROR,
+    });
+
+    expect(
+      withDb(env, (db) =>
+        db.prepare("SELECT memory_id, anchor FROM injections ORDER BY rowid").raw().all(),
+      ),
+    ).toEqual([
+      [MISSING_MODULE_ROW, "express"],
+      [COMMAND_ROW, "node server.js"],
+    ]);
+  });
+
   it("stays silent when only the first word of the command is an anchor", async () => {
     const env = freshEnv();
     seedRows(env, [{ id: COMMAND_ROW, anchors: ["git"] }]);

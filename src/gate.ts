@@ -165,3 +165,11 @@ export function selectToolMemories(
     .filter((candidate) => !alreadyInjected.has(candidate.id) && passesToolGate(candidate, gate))
     .sort(byRankThenId);
 }
+
+export function matchedAnchors(candidates: readonly ToolCandidate[]): ReadonlyMap<string, string> {
+  return new Map(
+    candidates.flatMap(({ id, match }) =>
+      match === undefined ? [] : [[id, match.anchor] as const],
+    ),
+  );
+}

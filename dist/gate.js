@@ -7,6 +7,7 @@ exports.relevanceScore = relevanceScore;
 exports.selectPromptMemories = selectPromptMemories;
 exports.passesToolGate = passesToolGate;
 exports.selectToolMemories = selectToolMemories;
+exports.matchedAnchors = matchedAnchors;
 const RANK_WITHOUT_MATCH = Number.MAX_SAFE_INTEGER;
 exports.NEIGHBOURHOOD_SIZE = 10;
 exports.RELEVANCE_FEATURES = [
@@ -89,4 +90,7 @@ function selectToolMemories(candidates, gate, alreadyInjected) {
     return candidates
         .filter((candidate) => !alreadyInjected.has(candidate.id) && passesToolGate(candidate, gate))
         .sort(byRankThenId);
+}
+function matchedAnchors(candidates) {
+    return new Map(candidates.flatMap(({ id, match }) => match === undefined ? [] : [[id, match.anchor]]));
 }
