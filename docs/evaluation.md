@@ -119,10 +119,49 @@ The [real-session eval](development.md#real-session-eval) runs Claude Code 2.1.3
 | `REPLAY_NEW` | the new build, as a commit | your working tree, which the command builds first |
 | `REPLAY_TRANSCRIPTS` | the `projects` folder of every Claude Code profile you work in, separated by `:` | required |
 | `REPLAY_FROM` | where the replayed window starts, a UTC time such as `2026-12-10T00:00:00Z` | `2026-12-10T00:00:00.000Z` |
+| `REPLAY_REPAIRS` | a JSON file of edits to stored memories, to [preview](#preview-a-repair) before you make them | no edits |
 
 The window ends with the newest injection, recall event or verdict in the copy. A session is skipped when it started before the window, its project folder is gone or only its subagent transcripts are left. The run stops when the copy has a newer database schema than one of the builds can open, when more than 1% of the events of one type fail, or after one hour.
 
 The results land in `eval-results/replay/`: `report.md`, `manifest.json`, `labels.md` and `labels-draw.json`.
+
+### Preview a repair
+
+See what new abstracts, anchors or recall questions would have done in your past sessions before you change a memory. Write the edits into a JSON file and name it in `REPLAY_REPAIRS`:
+
+```bash
+REPLAY_REPAIRS="<file>" REPLAY_STORE="<copy>" REPLAY_OLD="<commit>" REPLAY_TRANSCRIPTS="$HOME/.claude/projects" npm run replay
+```
+
+The file is a list with one entry per memory:
+
+```json
+[
+  {
+    "id": "01JGZX5N8Q4R7T2V9W3Y6A1B0C",
+    "batch": 1,
+    "basis": "2026-12-20T09:15:00.000Z",
+    "decision": "open",
+    "abstract": "When the export job times out, raise its batch limit first, because the default fits small accounts only.",
+    "anchors": ["npm run export"],
+    "questions": ["Why does the export time out?", "Which limit does the export job use?", "How do I export a large account?"]
+  }
+]
+```
+
+| Field | Value |
+|---|---|
+| `id` | the full memory id, once per file |
+| `batch` | a whole number from 1, to group entries for review |
+| `basis` | the memory's `updated_at` when you wrote the entry |
+| `decision` | `open` or `approved`: the replay applies the entry. `rejected` or `left`: it does not. |
+| `reason` | your note. Required for `left`, which holds no new text. |
+| `written` | the memory's `updated_at` after you made the edit, only with `approved` |
+| `abstract`, `anchors`, `questions` | the new text. `anchors` and `questions` replace the whole list. An `open` or `approved` entry needs at least one of the three. |
+
+The edits go into the new build's temporary copy only. The replay writes them into no store, neither yours nor the copy you named, so make the edits you want to keep with `memory_update`. The old build runs without them. To see the edits alone, set `REPLAY_OLD` to a commit that recalls the same way as your working tree.
+
+The run stops before the replay when the file is not a JSON list, an id is repeated, a field is unknown or not usable, an abstract is cut or longer than 200 characters, or redaction would change a text. The error names the entry and the field, never the text. An anchor that is too broad to be stored does not stop the run: its memory is listed in the report under "Active memories with an anchor above the limit".
 
 ### Read the report
 
@@ -150,6 +189,10 @@ Further tables count lines and events rather than pairs:
 | Muted | A column of the list of lost used memories: whether the new build [muted a trigger](recall.md#muted-triggers) of that memory in the window, and how often. |
 | Muted triggers | The triggers muted at the end of the window: memory id, event, sessions judged and sessions used. |
 | Stored anchors above 5 of 100 tool calls | The anchors of active memories that are too broad to be stored, counted against the tool calls in the new build's store, and how many memories hold them. With fewer than 1,000 recorded calls it says `not measured`. |
+| Active memories with an anchor above the limit | The ids of the memories counted in the row above. |
+| Repairs applied, Repairs not in the store copy | In the "Input" table: how many [edits](#preview-a-repair) the new build got, and how many name a memory that your copy does not hold. `none given` without a file. |
+| The noisiest memories, old and new | The 20 memories with the most not applicable verdicts before tool calls: their lines before tool calls in each build, and how many of those Claude marked used or not applicable. The sentence below the table gives their share of all not applicable lines before tool calls. |
+| Anchors of the noisiest memories, old build | For each anchor of these memories, by its position in the stored list: in how many sessions a line it brought was judged, and in how many it was used. An anchor with many judged and few used sessions is the one to narrow. |
 | Rows kept by the schema change | For `memories`, `verdicts`, `injections` and `recall_events` of your copy: the number of rows, and whether opening it with the new build leaves the old columns unchanged. |
 
 The report gives no single score. A verdict is Claude's own opinion, a build that shows less raises the used share by itself, and a line only the new build shows has no verdict of its own.
@@ -212,7 +255,7 @@ Run the same command again to score your ticks. The report then says in how many
 
 ### Privacy
 
-`labels.md` holds your prompts, commands, error texts, folder names and memory abstracts. Secrets that the redaction rules recognise are masked and the rest of the text is not, so do not share it. It stays in `eval-results/`, which git ignores, and the run refuses an output folder that git would track. `report.md` holds counts, memory ids and input and build identifiers, with no prompt, command or memory text. `manifest.json` lists session ids. `signals.md` holds counts, the replayed window and the two build names, with no prompt, command or memory text. Your store copy holds every memory; delete it when you are done.
+`labels.md` holds your prompts, commands, error texts, folder names and memory abstracts. Secrets that the redaction rules recognise are masked and the rest of the text is not, so do not share it. It stays in `eval-results/`, which git ignores, and the run refuses an output folder that git would track. `report.md` holds counts, memory ids and input and build identifiers, with no prompt, command or memory text. `manifest.json` lists session ids. `signals.md` holds counts, the replayed window and the two build names, with no prompt, command or memory text. Your repairs file holds memory text; keep it outside the repository and readable by you alone. Your store copy holds every memory. Delete both when you are done.
 
 ## Rerun the evaluation
 

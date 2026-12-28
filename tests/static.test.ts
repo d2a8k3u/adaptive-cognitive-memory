@@ -30,6 +30,7 @@ import { snippetLine } from "../src/statusline";
 import { hostToolName, MEMORY_SERVER_KEY } from "../src/toolnames";
 import { TOOL_DEFINITIONS, type ToolDefinition } from "../src/tools";
 import { PLUGIN_VERSION } from "../src/version";
+import type { Repair, RepairDecision } from "./eval/replay/repairs";
 
 const DIST_DIR = join(process.cwd(), "dist");
 const HOOK_ENTRY = join(DIST_DIR, "hooks.js");
@@ -743,6 +744,37 @@ describe("skills that repair stored memories", () => {
     expect(numberedStep(section, 4)).toContain(
       "When nothing narrower fits, leave the memory as it is and say why.",
     );
+  });
+});
+
+const REPAIR_FIELDS: Readonly<Record<keyof Repair, true>> = {
+  id: true,
+  batch: true,
+  basis: true,
+  decision: true,
+  reason: true,
+  written: true,
+  abstract: true,
+  anchors: true,
+  questions: true,
+};
+const REPAIR_DECISIONS: Readonly<Record<RepairDecision, true>> = {
+  open: true,
+  approved: true,
+  rejected: true,
+  left: true,
+};
+
+describe("replay docs", () => {
+  it("the evaluation docs show how to preview a repair", () => {
+    const evaluation = docText("evaluation.md");
+    const section = evaluation.split("\n### Preview a repair\n")[1]?.split("\n### ")[0] ?? "";
+    const named = [...Object.keys(REPAIR_FIELDS), ...Object.keys(REPAIR_DECISIONS)];
+
+    expect(section).toContain("REPLAY_REPAIRS=");
+    expect(named.filter((name) => !section.includes(`\`${name}\``))).toEqual([]);
+    expect(evaluation).toContain("The noisiest memories, old and new");
+    expect(evaluation).toContain("Anchors of the noisiest memories, old build");
   });
 });
 

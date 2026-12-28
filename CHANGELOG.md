@@ -13,6 +13,7 @@
 - `memory_store` and `memory_update` refuse an anchor that matches more than 5 of 100 recent tool calls.
 - The `memory-curate` skill also rewrites abstracts that were cut mid-sentence, and the `memory-anchor` skill also narrows anchors that fire too often. Both change a memory only after you approve it.
 - `memory_status` leaves superseded memories out of `muted_triggers`, so every trigger it lists belongs to a memory you can still edit.
+- `npm run replay` takes `REPLAY_REPAIRS`, a file of edits to stored memories, and shows [what they would have changed in your past sessions](docs/evaluation.md#preview-a-repair) before you make them.
 
 ## 1.2.0 (2026-12-03)
 
