@@ -70,7 +70,7 @@ function recentInjections(db) {
 }
 function mutedTriggers(db, projectId) {
     const visibleMutes = `FROM muted_anchors a JOIN memories m ON m.id = a.memory_id
-    WHERE ${visibility_1.VISIBLE_TO_PROJECT}`;
+    WHERE ${visibility_1.VISIBLE_TO_PROJECT} AND m.state != 'revoked'`;
     const { count } = db.prepare(`SELECT count(*) AS count ${visibleMutes}`).get(projectId);
     const newest = db
         .prepare(`SELECT m.id, m.title, a.event, a.anchor, a.judged_sessions AS judgedSessions,

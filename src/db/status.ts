@@ -106,7 +106,7 @@ function recentInjections(db: Db): InjectionFact[] {
 
 function mutedTriggers(db: Db, projectId: string): MutedTriggers {
   const visibleMutes = `FROM muted_anchors a JOIN memories m ON m.id = a.memory_id
-    WHERE ${VISIBLE_TO_PROJECT}`;
+    WHERE ${VISIBLE_TO_PROJECT} AND m.state != 'revoked'`;
   const { count } = db.prepare(`SELECT count(*) AS count ${visibleMutes}`).get(projectId) as {
     count: number;
   };

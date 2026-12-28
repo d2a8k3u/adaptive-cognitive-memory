@@ -11,6 +11,8 @@
 - Before a tool call and after a failed command, the closest anchor match comes first, so it is the line kept when the budget cuts the list.
 - An anchor that keeps bringing a line nobody uses is [muted](docs/recall.md#muted-triggers) for that memory, before a tool call or after a failed command, constraints and preferences included. A `used` verdict or an edit of the memory brings it back, and `memory_status` lists what is muted.
 - `memory_store` and `memory_update` refuse an anchor that matches more than 5 of 100 recent tool calls.
+- The `memory-curate` skill also rewrites abstracts that were cut mid-sentence, and the `memory-anchor` skill also narrows anchors that fire too often. Both change a memory only after you approve it.
+- `memory_status` leaves superseded memories out of `muted_triggers`, so every trigger it lists belongs to a memory you can still edit.
 
 ## 1.2.0 (2026-12-03)
 

@@ -708,6 +708,44 @@ describe.each(MAINTENANCE_SKILLS)("$skill skill", ({ skill, confirmation, crossP
   });
 });
 
+function numberedStep(text: string, step: number): string {
+  return text.split("\n").find((line) => line.startsWith(`${step}. `)) ?? "";
+}
+
+describe("skills that repair stored memories", () => {
+  it("memory-curate repairs a cut abstract", () => {
+    const recallKeys = numberedStep(skillText("memory-curate"), 6);
+
+    expect(recallKeys).toContain(
+      "An `abstract` in `memory_list` that stops mid-sentence is cut: read the memory with `memory_get`, propose one full sentence from its `content` alone in the form of the authoring standard, and pass it as `abstract` to `memory_update`, with missing `questions` in the same call.",
+    );
+    expect(recallKeys).toContain(
+      "An edit of title, abstract, content or anchors brings back the muted triggers of that memory, so narrow a noisy anchor in the same call, following the `memory-anchor` skill.",
+    );
+  });
+
+  it("memory-anchor narrows anchors that fire too often", () => {
+    const text = skillText("memory-anchor");
+    const section = text.split("\n## Narrow anchors that fire too often\n")[1] ?? "";
+
+    expect(frontmatter(text).replace(/\s+/g, " ")).toContain(
+      "or narrow anchors that fire too often, when memory_status lists muted triggers",
+    );
+    expect(numberedStep(section, 1)).toContain(
+      "`muted_triggers` in `memory_status` names the memory, the event, the anchor and its judged and used sessions. It shows the newest ones only, so call it again after each batch.",
+    );
+    expect(numberedStep(section, 2)).toContain(
+      "Read the memory with `memory_get` and replace only that anchor with a longer command head, a path, a directory or a file name. Keep the other anchors.",
+    );
+    expect(numberedStep(section, 3)).toContain(
+      "`memory_update` replaces the whole list and refuses it while one anchor matches too many calls. Narrow or drop the anchor it names in the same call.",
+    );
+    expect(numberedStep(section, 4)).toContain(
+      "When nothing narrower fits, leave the memory as it is and say why.",
+    );
+  });
+});
+
 const REPLAY_PREFIX = `printf '%s' "$input" | `;
 
 describe("statusline docs (FR-30)", () => {
