@@ -18,7 +18,7 @@ import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events
 import { testEmbedDeadlineMs, testModelCacheDir } from "../../../vitest.config";
 import { extractEngine } from "../../baseline-engine";
 import { REPO_ROOT } from "../provenance";
-import { comparePasses, matchRecorded, neverShownAtStart } from "./compare";
+import { comparePasses, matchRecorded, neverShownAtStart, noiseEffect } from "./compare";
 import { prepareOutput, requireCachedModel } from "./config";
 import { type Engine, type LocationCache, loadEngine, newLocationCache } from "./engine";
 import { grouped, readHistory, type StoreHistory, snapshotEnd } from "./history";
@@ -35,7 +35,7 @@ import type {
   SessionSelection,
   TranscriptStats,
 } from "./model";
-import { applyRepairs, parseRepairs, type Repair } from "./repairs";
+import { applyRepairs, parseRepairs, type Repair, type RepairCount } from "./repairs";
 import { type EventCount, renderReport } from "./report";
 import {
   clearLeftovers,
@@ -46,7 +46,13 @@ import {
   runPass,
 } from "./run";
 import { collectEvents, readTranscriptRows, selectSessions, sessionCoverage } from "./transcripts";
-import { readTriggers, rowsKept, type TriggerSummary } from "./triggers";
+import {
+  type AnchorEvidence,
+  anchorEvidence,
+  readTriggers,
+  rowsKept,
+  type TriggerSummary,
+} from "./triggers";
 
 interface Build {
   readonly name: string;
@@ -95,7 +101,15 @@ interface Passes {
   readonly oldFree: PassResult;
   readonly newFree: PassResult;
   readonly searched: ReadonlyMap<string, readonly string[]>;
+  readonly repairs: RepairCount | undefined;
   readonly triggers: TriggerSummary | undefined;
+  readonly anchors: readonly AnchorEvidence[] | undefined;
+}
+
+interface PassPlan {
+  readonly drawsSheet: boolean;
+  readonly repairs: readonly Repair[] | undefined;
+  readonly noisiest: readonly string[];
 }
 
 interface Results {
@@ -262,15 +276,11 @@ function searchBeforeEvent(
   };
 }
 
-function repairBeforePass(
+function afterPassWithTriggers(
   { engine }: Arm,
-  repairs: readonly Repair[],
-  log: Log,
-): NonNullable<PassInput["beforePass"]> {
-  return async (store) => {
-    const { applied, notInStore } = await applyRepairs(engine, store, repairs);
-    log(`repairs applied: ${applied}, not in the store copy: ${notInStore}`);
-  };
+  read: (db: Db) => void,
+): Pick<PassInput, "afterPass"> {
+  return engine.writers.settleTriggers === undefined ? {} : { afterPass: ({ db }) => read(db) };
 }
 
 function abstractsOf(db: Db): ReadonlyMap<string, string> {
@@ -334,8 +344,7 @@ async function runPasses(
   oldArm: Arm,
   newArm: Arm,
   shared: SharedPassInput,
-  drawsSheet: boolean,
-  repairs: readonly Repair[] | undefined,
+  { drawsSheet, repairs, noisiest }: PassPlan,
   log: Log,
 ): Promise<Passes> {
   const passOf = async (name: string, { engine, distDir }: Arm, varying: VaryingPassInput) => {
@@ -344,26 +353,37 @@ async function runPasses(
     return result;
   };
   const searched = new Map<string, readonly string[]>();
+  let repairCount: RepairCount | undefined;
   let triggers: TriggerSummary | undefined;
+  let anchors: readonly AnchorEvidence[] | undefined;
   return {
     oldRecorded: await passOf("old build on the recorded context", oldArm, { mode: "recorded" }),
     oldFree: await passOf("old build", oldArm, {
       mode: "free",
       ...(drawsSheet ? { beforeEvent: searchBeforeEvent(oldArm, shared.events, searched) } : {}),
+      ...afterPassWithTriggers(oldArm, (db) => {
+        anchors = anchorEvidence(db, noisiest);
+      }),
     }),
     newFree: await passOf("new build", newArm, {
       mode: "free",
-      ...(repairs === undefined ? {} : { beforePass: repairBeforePass(newArm, repairs, log) }),
-      ...(newArm.engine.writers.settleTriggers === undefined
+      ...(repairs === undefined
         ? {}
         : {
-            afterPass: ({ db }) => {
-              triggers = readTriggers(db);
+            beforePass: async (store) => {
+              repairCount = await applyRepairs(newArm.engine, store, repairs);
+              const { applied, notInStore } = repairCount;
+              log(`repairs applied: ${applied}, not in the store copy: ${notInStore}`);
             },
           }),
+      ...afterPassWithTriggers(newArm, (db) => {
+        triggers = readTriggers(db);
+      }),
     }),
     searched,
+    repairs: repairCount,
     triggers,
+    anchors,
   };
 }
 
@@ -387,13 +407,19 @@ async function replay(
   for (const { projectDir } of events) {
     oldArm.engine.projectIdOf(projectDir);
   }
+  const measures = storeMeasures(db, {
+    writes: past.writes,
+    transcriptSessions: past.transcriptSessions,
+    window,
+    newSince: new Date(Date.parse(window.to) - NEW_MEMORY_AGE_MS).toISOString(),
+  });
+  const { noisiest } = measures.toolCallNoise;
   log(`replaying ${events.length} events`);
-  const { oldRecorded, oldFree, newFree, searched, triggers } = await runPasses(
+  const { oldRecorded, oldFree, newFree, searched, repairs, triggers, anchors } = await runPasses(
     oldArm,
     newArm,
     { storePath: config.store, workDir, history, events, replayed, from: window.from },
-    knownSheet === undefined,
-    repairsFile?.repairs,
+    { drawsSheet: knownSheet === undefined, repairs: repairsFile?.repairs, noisiest },
     log,
   );
 
@@ -443,16 +469,14 @@ async function replay(
       old: scoreLabels(labels, eventsByKey, oldFree.lines),
       new: scoreLabels(labels, eventsByKey, newFree.lines),
     },
-    measures: storeMeasures(db, {
-      writes: past.writes,
-      transcriptSessions: past.transcriptSessions,
-      window,
-      newSince: new Date(Date.parse(window.to) - NEW_MEMORY_AGE_MS).toISOString(),
-    }),
+    measures,
     transcripts: past.stats,
     failed: { old: oldFree.failed, new: newFree.failed },
     triggers,
     keptRows: rowsKept(newArm.engine, newArm.distDir, config.store, workDir),
+    repairs,
+    noise: noiseEffect(noisiest, oldFree.lines, newFree.lines, history.verdicts),
+    anchors,
   });
   return { report, digest, sessions: [...replayed].sort() };
 }

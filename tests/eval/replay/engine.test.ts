@@ -6,7 +6,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { newId } from "../../../src/ids";
 import type { MemoryKind } from "../../../src/policy";
 import { testModelEnv } from "../../../vitest.config";
-import { alterFile, copyBuild } from "./build-fixture";
+import { alterFile, copyBuild, copyBuildWithoutTriggers } from "./build-fixture";
 import { armEnv, type Engine, loadEngine, newLocationCache } from "./engine";
 
 const DIST = join(process.cwd(), "dist");
@@ -39,13 +39,8 @@ function alteredBuild(file: string, from: string, to: string): string {
 }
 
 function buildWithoutTriggers(): string {
-  const { root, distDir } = copyBuild();
+  const { root, distDir } = copyBuildWithoutTriggers();
   kept(root);
-  renameSync(join(distDir, "db/triggers.js"), join(distDir, "db/anchor-mutes.js"));
-  alterFile(distDir, "search.js", '"./db/triggers"', '"./db/anchor-mutes"');
-  for (const file of ["db/verdicts.js", "db/memories.js"]) {
-    alterFile(distDir, file, '"./triggers"', '"./anchor-mutes"');
-  }
   return distDir;
 }
 

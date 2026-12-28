@@ -5,13 +5,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { anchorDigest } from "../../../src/breadth";
 import { DB_FILENAME } from "../../../src/cfg";
 import type { Db, OpenedDb } from "../../../src/db/database";
-import { recordRecallEvent } from "../../../src/db/events";
+import { recordRecallEvent, type TriggerEvent } from "../../../src/db/events";
 import { recordInjections } from "../../../src/db/injections";
 import { recordVerdicts } from "../../../src/db/verdicts";
 import { alterFile, copyBuild } from "./build-fixture";
 import { loadEngine, newLocationCache } from "./engine";
 import { addMemory, LONG_AGO, openFixtureStore, revertToSchemaV9 } from "./store-fixture";
-import { readTriggers, rowsKept, watchMutes } from "./triggers";
+import { anchorEvidence, readTriggers, rowsKept, watchMutes } from "./triggers";
 
 const DIST = join(process.cwd(), "dist");
 const TOOL_CALLS = 1000;
@@ -142,13 +142,76 @@ describe("trigger summary", () => {
 
   it("counts stored anchors above the limit", () => {
     const store = newStore();
-    addMemory(store, { anchors: ["git", "npm", "ls"] });
-    addMemory(store, { anchors: ["git"] });
+    const memories = [
+      addMemory(store, { anchors: ["git", "npm", "ls"] }),
+      addMemory(store, { anchors: ["git"] }),
+    ].sort();
     addMemory(store, { anchors: ["npm"] });
     addMemory(store, { anchors: ["git"], state: "revoked" });
     recordToolCalls(store.db, { git: 51, npm: 50, ls: 60 });
     watchMutes(store.db);
 
-    expect(readTriggers(store.db).broad).toEqual({ calls: TOOL_CALLS, anchors: 3, memories: 2 });
+    expect(readTriggers(store.db).broad).toEqual({ calls: TOOL_CALLS, anchors: 3, memories });
+  });
+});
+
+describe("anchorEvidence", () => {
+  const LINE_AT = "2026-12-14T10:00:00.000Z";
+  const REPEAT_AT = "2026-12-14T10:01:00.000Z";
+  const JUDGED_AT = "2026-12-14T10:02:00.000Z";
+  const AFTER_VERDICT = "2026-12-14T10:03:00.000Z";
+  const [PUSH, TEST] = ["git push", "npm test"];
+
+  it("counts a session once per anchor, by position", () => {
+    const store = newStore();
+    const memoryId = addMemory(store, { anchors: [PUSH, TEST] });
+    const notAsked = addMemory(store, { anchors: [PUSH] });
+    const show = (
+      sessionId: string,
+      at: string,
+      anchor?: string,
+      event: TriggerEvent = "PreToolUse",
+    ) =>
+      recordInjections(store, {
+        sessionId,
+        event,
+        at,
+        memoryIds: [memoryId, notAsked],
+        ...(anchor === undefined
+          ? {}
+          : { anchors: new Map([memoryId, notAsked].map((id) => [id, anchor])) }),
+      });
+    const judge = (sessionId: string, verdict: "used" | "not_applicable") =>
+      recordVerdicts(store, {
+        sessionId,
+        verdicts: { used: [], wrong: [], not_applicable: [], [verdict]: [memoryId, notAsked] },
+        at: JUDGED_AT,
+      });
+
+    show("repeated", LINE_AT, PUSH);
+    show("repeated", REPEAT_AT, PUSH);
+    judge("repeated", "not_applicable");
+    show("useful", LINE_AT, PUSH);
+    judge("useful", "used");
+    show("second anchor", LINE_AT, TEST);
+    judge("second anchor", "not_applicable");
+    show("failure", LINE_AT, TEST, "PostToolUseFailure");
+    judge("failure", "not_applicable");
+    judge("judged before the line", "used");
+    show("judged before the line", AFTER_VERDICT, TEST);
+    show("without an anchor", LINE_AT);
+    judge("without an anchor", "used");
+    show("never judged", LINE_AT, TEST);
+
+    const evidence = anchorEvidence(store.db, [memoryId]);
+
+    expect(new Set(evidence)).toEqual(
+      new Set([
+        { memoryId, position: 1, event: "PreToolUse", judgedSessions: 2, usedSessions: 1 },
+        { memoryId, position: 2, event: "PreToolUse", judgedSessions: 1, usedSessions: 0 },
+        { memoryId, position: 2, event: "PostToolUseFailure", judgedSessions: 1, usedSessions: 0 },
+      ]),
+    );
+    expect(anchorEvidence(store.db, [])).toEqual([]);
   });
 });

@@ -53,6 +53,23 @@ export interface EventComparison extends Readonly<Record<PairBucket, number>> {
   readonly lostUsed: readonly LostMemory[];
 }
 
+export interface NoiseLines {
+  readonly lines: number;
+  readonly used: number;
+  readonly notApplicable: number;
+}
+
+export interface NoisyMemory {
+  readonly memoryId: string;
+  readonly old: NoiseLines;
+  readonly new: NoiseLines;
+}
+
+export interface NoiseEffect {
+  readonly memories: readonly NoisyMemory[];
+  readonly notApplicable: { readonly old: number; readonly new: number };
+}
+
 export const MATCH_PERIODS = [
   { period: "from the window start", from: "" },
   { period: "from 2026-12-20", from: "2026-12-20T00:00:00.000Z" },
@@ -96,6 +113,14 @@ const BUCKET_OF: Readonly<
 
 function pairKey({ sessionId, memoryId }: PairKey): string {
   return `${sessionId}|${memoryId}`;
+}
+
+function verdictsByPair(verdicts: readonly PairVerdict[]): VerdictOfPair {
+  return new Map(verdicts.map((judged) => [pairKey(judged), judged.verdict]));
+}
+
+function toolCallLines(lines: readonly ArmLine[]): ArmLine[] {
+  return lines.filter(({ event }) => event === "PreToolUse");
 }
 
 function isEarlier(line: ArmLine, other: ArmLine): boolean {
@@ -201,7 +226,7 @@ export function comparePasses(
   verdicts: readonly PairVerdict[],
   subagentEvents: ReadonlySet<string>,
 ): EventComparison[] {
-  const verdictOf = new Map(verdicts.map((judged) => [pairKey(judged), judged.verdict]));
+  const verdictOf = verdictsByPair(verdicts);
   const oldFirst = firstLines(old);
   const newFirst = firstLines(next);
   const oldShown = shownKeys(old);
@@ -222,6 +247,33 @@ export function comparePasses(
       lostUsed: lostMemories(pairsOfEvent),
     };
   });
+}
+
+export function noiseEffect(
+  ids: readonly string[],
+  oldLines: readonly ArmLine[],
+  newLines: readonly ArmLine[],
+  verdicts: readonly PairVerdict[],
+): NoiseEffect {
+  const verdictOf = verdictsByPair(verdicts);
+  const oldToolLines = toolCallLines(oldLines);
+  const newToolLines = toolCallLines(newLines);
+  const noiseOf = (memoryId: string, lines: readonly ArmLine[]): NoiseLines => {
+    const ofMemory = lines.filter((line) => line.memoryId === memoryId);
+    const { used, notApplicable } = lineVerdicts(ofMemory, verdictOf);
+    return { lines: ofMemory.length, used, notApplicable };
+  };
+  return {
+    memories: ids.map((memoryId) => ({
+      memoryId,
+      old: noiseOf(memoryId, oldToolLines),
+      new: noiseOf(memoryId, newToolLines),
+    })),
+    notApplicable: {
+      old: lineVerdicts(oldToolLines, verdictOf).notApplicable,
+      new: lineVerdicts(newToolLines, verdictOf).notApplicable,
+    },
+  };
 }
 
 export function neverShownAtStart(ruleIds: readonly string[], lines: readonly ArmLine[]): number {

@@ -25,6 +25,7 @@ import type { FeedbackVerdict } from "../../../src/lifecycle";
 import type { MemoryKind } from "../../../src/policy";
 import type { JsonRecord } from "../narrow";
 import { REPO_ROOT, RESULTS_DIR } from "../provenance";
+import { copyBuildWithoutTriggers } from "./build-fixture";
 import { replayConfig } from "./config";
 import type { ReplayConfig } from "./model";
 import { runReplay } from "./replay";
@@ -32,6 +33,11 @@ import { addMemory, openFixtureStore } from "./store-fixture";
 
 const MARKER = "zzprivate";
 const DEPLOY = `${MARKER} deploy`;
+const MIGRATE = `${MARKER} migrate`;
+const NOISY_SESSIONS = Array.from({ length: 11 }, (_, index) => ({
+  id: `m${index}`,
+  minute: `10:${index + 10}`,
+}));
 const FROM = "2026-12-10T00:00:00.000Z";
 const SESSION = "s1";
 const OUR_HOOK = 'node "$CLAUDE_PLUGIN_ROOT/dist/hooks.js"';
@@ -122,6 +128,18 @@ function recordRecall(
     event,
     time,
   );
+}
+
+function judgeUseless({ db }: OpenedDb, sessionId: string, memoryId: string, time: string): void {
+  db.prepare(
+    "INSERT INTO verdicts (session_id, memory_id, verdict, at) VALUES (?, ?, 'not_applicable', ?)",
+  ).run(sessionId, memoryId, clock(time));
+}
+
+function addNoisySessions(run: Fixture): void {
+  for (const { id, minute } of NOISY_SESSIONS) {
+    run.addSession(id, bash(`${minute}:00`, MIGRATE));
+  }
 }
 
 function seedStore(store: OpenedDb, projectId: string): { deployMemory: string } {
@@ -326,28 +344,17 @@ describe("replay run", () => {
   });
 
   it("reports a trigger both builds mute, the same way twice", async () => {
-    const migrate = `${MARKER} migrate`;
-    const sessions = Array.from({ length: 11 }, (_, index) => ({
-      id: `m${index}`,
-      minute: `10:${index + 10}`,
-    }));
     let noisy = "";
     const run = fixture((store, projectId) => {
       const seeded = seedStore(store, projectId);
-      noisy = addMemory(store, { projectId, kind: "procedure", anchors: [migrate] });
-      const judge = store.db.prepare(
-        `INSERT INTO verdicts (session_id, memory_id, verdict, at)
-         VALUES (?, ?, 'not_applicable', ?)`,
-      );
-      for (const { id, minute } of sessions.slice(0, -1)) {
-        judge.run(id, noisy, clock(`${minute}:30`));
+      noisy = addMemory(store, { projectId, kind: "procedure", anchors: [MIGRATE] });
+      for (const { id, minute } of NOISY_SESSIONS.slice(0, -1)) {
+        judgeUseless(store, id, noisy, `${minute}:30`);
       }
       recordRecall(store, SESSION, "PreToolUse", clock("10:40:00"));
       return seeded;
     });
-    for (const { id, minute } of sessions) {
-      run.addSession(id, bash(`${minute}:00`, migrate));
-    }
+    addNoisySessions(run);
 
     await replayed(run);
     const report = output(run, "report.md");
@@ -368,6 +375,18 @@ describe("replay run", () => {
       memories: ["3", "yes"],
       anchors: ["not measured, fewer than 1000 tool calls recorded"],
     });
+  });
+
+  it("says so when the old build stores no matched anchor", async () => {
+    const { root, distDir } = copyBuildWithoutTriggers();
+    temporary.push(root);
+    const run = fixture();
+
+    await replayed({ ...run, config: { ...run.config, old: { kind: "dist", dir: distDir } } });
+
+    expect(output(run, "report.md")).toContain(
+      "Anchors of the noisiest memories: not measured, the old build stores no matched anchor.",
+    );
   });
 
   it("counts repeats in a subagent apart from one in the main session", async () => {
@@ -592,6 +611,39 @@ describe("replay with a repairs file", () => {
     const written = [output(run, "report.md"), output(run, "manifest.json"), ...lines].join("\n");
     expect(written).toContain("repairs applied: 1, not in the store copy: 0");
     expect(written).not.toContain(MARKER);
+  });
+
+  it("counts what a repair changes for a noisy memory", async () => {
+    let noisy = "";
+    const run = fixture((store, projectId) => {
+      const seeded = seedStore(store, projectId);
+      noisy = addMemory(store, { projectId, kind: "procedure", anchors: [MIGRATE] });
+      for (const { id, minute } of NOISY_SESSIONS) {
+        recordInjections(store, {
+          sessionId: id,
+          event: "PreToolUse",
+          at: clock(`${minute}:00`),
+          memoryIds: [noisy],
+        });
+        judgeUseless(store, id, noisy, "10:30:00");
+      }
+      recordRecall(store, SESSION, "PreToolUse", clock("10:40:00"));
+      return seeded;
+    });
+    addNoisySessions(run);
+    run.append(bash("10:35:00", `${MARKER} status`));
+    const repaired = withRepairs(run, [openRepair(noisy, { anchors: [`${MARKER} elsewhere`] })]);
+
+    await replayed(repaired);
+    const report = output(run, "report.md");
+    await replayed(repaired);
+
+    expect(output(run, "report.md")).toBe(report);
+    expect(report).not.toContain(MARKER);
+    expect(cells(report, "Repairs applied")).toEqual(["1"]);
+    expect(report).toContain(`\n| \`${noisy}\` | 11 | 0 | 0 | 0 | 11 | 0 |\n`);
+    expect(report).toContain("100.0% (11/11) in the old build, none judged in the new build.");
+    expect(report).toContain(`\n| \`${noisy}\` | 1 | PreToolUse | 11 | 0 |\n`);
   });
 
   it("stops on a bad repairs file before a build is loaded", async () => {

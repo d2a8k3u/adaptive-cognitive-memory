@@ -7,6 +7,7 @@ import {
   type LineVerdicts,
   matchRecorded,
   neverShownAtStart,
+  noiseEffect,
   type PairBucket,
   type PairVerdict,
 } from "./compare";
@@ -274,6 +275,43 @@ describe("comparePasses", () => {
     expect(under(comparisons, "PreToolUse")).toMatchObject({
       old: { verdicts: { ...NO_VERDICTS, used: 1 } },
       new: { verdicts: { ...NO_VERDICTS, used: 2, notApplicable: 1 } },
+    });
+  });
+});
+
+describe("noiseEffect", () => {
+  it("counts tool lines of the given memories per build", () => {
+    const judgedNoise = line();
+    const repeat = line({ key: "tool-2", at: "2026-12-12T10:01:00.000Z" });
+    const atStart = line({ key: "start-1", event: "SessionStart" });
+    const judgedUsed = line({ key: "tool-3", sessionId: "s2" });
+    const notListed = line({ memoryId: THIRD_ID });
+
+    const effect = noiseEffect(
+      [FIRST_ID, SECOND_ID],
+      [atStart, judgedNoise, repeat, judgedUsed, notListed],
+      [judgedUsed, notListed],
+      [
+        verdictOn(judgedNoise, "not_applicable"),
+        verdictOn(judgedUsed, "used"),
+        verdictOn(notListed, "not_applicable"),
+      ],
+    );
+
+    expect(effect).toEqual({
+      memories: [
+        {
+          memoryId: FIRST_ID,
+          old: { lines: 3, used: 1, notApplicable: 2 },
+          new: { lines: 1, used: 1, notApplicable: 0 },
+        },
+        {
+          memoryId: SECOND_ID,
+          old: { lines: 0, used: 0, notApplicable: 0 },
+          new: { lines: 0, used: 0, notApplicable: 0 },
+        },
+      ],
+      notApplicable: { old: 3, new: 1 },
     });
   });
 });

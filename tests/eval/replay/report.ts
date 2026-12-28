@@ -2,9 +2,10 @@ import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events
 import {
   type EventComparison,
   type LineVerdicts,
-  type LostMemory,
   MATCH_PERIODS,
   type MatchRate,
+  type NoiseEffect,
+  type NoiseLines,
   type PairBucket,
 } from "./compare";
 import { CHANGED_MOMENTS_MIN, changedMoments } from "./labels";
@@ -18,7 +19,8 @@ import {
   type StoreMeasures,
 } from "./measures";
 import type { LabelScore, ReplayWindow, SkipReason, TranscriptStats } from "./model";
-import type { KeptRows, MutedTrigger, TriggerSummary } from "./triggers";
+import type { RepairCount } from "./repairs";
+import type { AnchorEvidence, KeptRows, MutedTrigger, TriggerSummary } from "./triggers";
 
 export interface EventCount {
   readonly event: RecallEventName;
@@ -35,6 +37,7 @@ export interface ReportInput {
     readonly newArm: string;
     readonly window: ReplayWindow;
   };
+  readonly repairs: RepairCount | undefined;
   readonly sessions: {
     readonly replayed: number;
     readonly skipped: Readonly<Record<SkipReason, number>>;
@@ -67,6 +70,8 @@ export interface ReportInput {
   };
   readonly triggers: TriggerSummary | undefined;
   readonly keptRows: readonly KeptRows[];
+  readonly noise: NoiseEffect;
+  readonly anchors: readonly AnchorEvidence[] | undefined;
 }
 
 type Cell = string | number;
@@ -86,6 +91,7 @@ const PAIR_ROWS: readonly (readonly [string, PairBucket | "moved"])[] = [
 ];
 
 const TOOL_CALLS_MIN = 1000;
+const NO_REPAIRS = "none given";
 
 const KNOWN_LIMITS = [
   "Both builds match against today's texts and anchors. Earlier versions are overwritten in the store.",
@@ -121,21 +127,39 @@ function shareOf(part: number, whole: number): string {
   return `${percent(part / whole)}% (${part}/${whole})`;
 }
 
+function judgedShare(part: number, judged: number): string {
+  return judged === 0 ? "none judged" : shareOf(part, judged);
+}
+
 function inEventOrder<Row extends { readonly event: RecallEventName }>(
   rows: readonly Row[],
 ): Row[] {
   return RECALL_EVENT_NAMES.flatMap((event) => rows.filter((row) => row.event === event));
 }
 
-function inIdOrder(memories: readonly LostMemory[]): LostMemory[] {
-  return [...memories].sort((one, other) => (one.memoryId < other.memoryId ? -1 : 1));
+interface OfMemory {
+  readonly memoryId: string;
+}
+
+function byId(one: OfMemory, other: OfMemory): number {
+  if (one.memoryId === other.memoryId) {
+    return 0;
+  }
+  return one.memoryId < other.memoryId ? -1 : 1;
+}
+
+function byEvent(
+  one: { readonly event: RecallEventName },
+  other: { readonly event: RecallEventName },
+): number {
+  return RECALL_EVENT_NAMES.indexOf(one.event) - RECALL_EVENT_NAMES.indexOf(other.event);
 }
 
 function perEvent(counts: Readonly<Record<RecallEventName, number>>): string {
   return RECALL_EVENT_NAMES.map((event) => `${event} ${counts[event]}`).join("; ");
 }
 
-function inputSection({ input, sessions, transcripts }: ReportInput): string[] {
+function inputSection({ input, repairs, sessions, transcripts }: ReportInput): string[] {
   const skipped = Object.entries(sessions.skipped)
     .map(([reason, count]): [string, number] => [`Skipped, ${reason}`, count])
     .sort(([one], [other]) => (one < other ? -1 : 1));
@@ -149,6 +173,8 @@ function inputSection({ input, sessions, transcripts }: ReportInput): string[] {
         ["Old build", code(input.oldArm)],
         ["New build", code(input.newArm)],
         ["Window", `${input.window.from} to ${input.window.to}`],
+        ["Repairs applied", repairs?.applied ?? NO_REPAIRS],
+        ["Repairs not in the store copy", repairs?.notInStore ?? NO_REPAIRS],
       ],
     ),
     table(
@@ -280,8 +306,7 @@ function ownEventTable(ordered: readonly EventComparison[]): string {
 }
 
 function notApplicableShare({ used, notApplicable, wrong }: LineVerdicts): string {
-  const judged = used + notApplicable + wrong;
-  return judged === 0 ? "none judged" : shareOf(notApplicable, judged);
+  return judgedShare(notApplicable, used + notApplicable + wrong);
 }
 
 function eventsWithLineTable(
@@ -340,14 +365,16 @@ function mutedCell(triggers: TriggerSummary | undefined, memoryId: string): stri
 }
 
 function byIdEventAndSessions(one: MutedTrigger, other: MutedTrigger): number {
-  if (one.memoryId !== other.memoryId) {
-    return one.memoryId < other.memoryId ? -1 : 1;
-  }
   return (
-    RECALL_EVENT_NAMES.indexOf(one.event) - RECALL_EVENT_NAMES.indexOf(other.event) ||
+    byId(one, other) ||
+    byEvent(one, other) ||
     one.judgedSessions - other.judgedSessions ||
     one.usedSessions - other.usedSessions
   );
+}
+
+function byIdPositionAndEvent(one: AnchorEvidence, other: AnchorEvidence): number {
+  return byId(one, other) || one.position - other.position || byEvent(one, other);
 }
 
 function mutedBlock(triggers: TriggerSummary | undefined): string {
@@ -377,7 +404,93 @@ function broadAnchorsValue(triggers: TriggerSummary | undefined): string {
   const { calls, anchors, memories } = triggers.broad;
   return calls < TOOL_CALLS_MIN
     ? notMeasured(`fewer than ${TOOL_CALLS_MIN} tool calls recorded`)
-    : `${anchors} in ${memories} active memories, ${calls} tool calls recorded`;
+    : `${anchors} in ${memories.length} active memories, ${calls} tool calls recorded`;
+}
+
+function broadMemoriesBlock(triggers: TriggerSummary | undefined): string[] {
+  if (
+    triggers === undefined ||
+    triggers.broad.calls < TOOL_CALLS_MIN ||
+    triggers.broad.memories.length === 0
+  ) {
+    return [];
+  }
+  return [
+    "Active memories with an anchor above the limit:",
+    bullets(triggers.broad.memories.toSorted().map(code)),
+  ];
+}
+
+function totalOf(perMemory: readonly NoiseLines[]): NoiseLines {
+  return perMemory.reduce((total, { lines, used, notApplicable }) => ({
+    lines: total.lines + lines,
+    used: total.used + used,
+    notApplicable: total.notApplicable + notApplicable,
+  }));
+}
+
+function noiseBlocks({ memories, notApplicable }: NoiseEffect): string[] {
+  const title = "The noisiest memories, old and new";
+  if (memories.length === 0) {
+    return [`${title}: none.`];
+  }
+  const noiseCells = (old: NoiseLines, fresh: NoiseLines): Cell[] => [
+    old.lines,
+    fresh.lines,
+    old.used,
+    fresh.used,
+    old.notApplicable,
+    fresh.notApplicable,
+  ];
+  const oldTotal = totalOf(memories.map((memory) => memory.old));
+  const newTotal = totalOf(memories.map((memory) => memory.new));
+  const oldShare = judgedShare(oldTotal.notApplicable, notApplicable.old);
+  const newShare = judgedShare(newTotal.notApplicable, notApplicable.new);
+  return [
+    table(
+      [
+        title,
+        "Lines, old",
+        "Lines, new",
+        "Used, old",
+        "Used, new",
+        "Not applicable, old",
+        "Not applicable, new",
+      ],
+      [
+        ...memories
+          .toSorted(byId)
+          .map((memory) => [code(memory.memoryId), ...noiseCells(memory.old, memory.new)]),
+        ["Total", ...noiseCells(oldTotal, newTotal)],
+      ],
+    ),
+    `Their share of all not applicable lines before tool calls: ${oldShare} in the old build, ${newShare} in the new build.`,
+  ];
+}
+
+function anchorBlocks(anchors: ReportInput["anchors"]): string[] {
+  const title = "Anchors of the noisiest memories";
+  if (anchors === undefined) {
+    return [`${title}: ${notMeasured("the old build stores no matched anchor")}.`];
+  }
+  if (anchors.length === 0) {
+    return [`${title}: no session judged.`];
+  }
+  return [
+    table(
+      [`${title}, old build`, "Anchor", "Event", "Sessions judged", "Sessions used"],
+      anchors
+        .toSorted(byIdPositionAndEvent)
+        .map(({ memoryId, position, event, judgedSessions, usedSessions }) => [
+          code(memoryId),
+          position,
+          event,
+          judgedSessions,
+          usedSessions,
+        ]),
+    ),
+    "Anchor is the position in the stored list of the memory, starting at 1.",
+  ];
 }
 
 function keptRowsTable(keptRows: readonly KeptRows[]): string {
@@ -392,15 +505,17 @@ function keptRowsTable(keptRows: readonly KeptRows[]): string {
 }
 
 function comparisonSection(input: ReportInput): string[] {
-  const { comparisons, events, startCoverage, triggers, keptRows } = input;
+  const { comparisons, events, startCoverage, triggers, keptRows, noise, anchors } = input;
   const ordered = inEventOrder(comparisons);
   const lost = ordered.flatMap(({ event, lostUsed }) =>
-    inIdOrder(lostUsed).map(({ memoryId, sessions }): Cell[] => [
-      event,
-      code(memoryId),
-      sessions,
-      mutedCell(triggers, memoryId),
-    ]),
+    lostUsed
+      .toSorted(byId)
+      .map(({ memoryId, sessions }): Cell[] => [
+        event,
+        code(memoryId),
+        sessions,
+        mutedCell(triggers, memoryId),
+      ]),
   );
   const lostTitle = "Used memories the new build loses:";
   return [
@@ -447,7 +562,10 @@ function comparisonSection(input: ReportInput): string[] {
       ["Trigger check", "New build"],
       [["Stored anchors above 5 of 100 tool calls", broadAnchorsValue(triggers)]],
     ),
+    ...broadMemoriesBlock(triggers),
     keptRowsTable(keptRows),
+    ...noiseBlocks(noise),
+    ...anchorBlocks(anchors),
   ];
 }
 

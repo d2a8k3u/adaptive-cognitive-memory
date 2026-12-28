@@ -22,8 +22,16 @@ export interface TriggerSummary {
   readonly broad: {
     readonly calls: number;
     readonly anchors: number;
-    readonly memories: number;
+    readonly memories: readonly string[];
   };
+}
+
+export interface AnchorEvidence {
+  readonly memoryId: string;
+  readonly position: number;
+  readonly event: TriggerEvent;
+  readonly judgedSessions: number;
+  readonly usedSessions: number;
 }
 
 export interface KeptRows {
@@ -65,24 +73,44 @@ function broadAnchors(db: Db): TriggerSummary["broad"] {
     .prepare(
       `SELECT m.id AS memoryId, anchor.value AS anchor
        FROM memories m, json_each(${STORED_ANCHOR_LIST}) AS anchor
-       WHERE m.state = 'active'`,
+       WHERE m.state = 'active' ORDER BY m.id`,
     )
     .all() as StoredAnchor[];
   const usage = toolCallUsage(db, [...new Set(stored.map(({ anchor }) => anchor))]);
-  const broadPerMemory = [...grouped(stored, ({ memoryId }) => memoryId).values()]
-    .map((anchors) =>
-      broadAnchorFaults(
+  const broadPerMemory = [...grouped(stored, ({ memoryId }) => memoryId)]
+    .map(([memoryId, anchors]) => ({
+      memoryId,
+      broad: broadAnchorFaults(
         anchors.map(({ anchor }) => anchor),
         usage,
-      ),
-    )
-    .map((faults) => faults.length)
-    .filter((count) => count > 0);
+      ).length,
+    }))
+    .filter(({ broad }) => broad > 0);
   return {
     calls: usage.calls,
-    anchors: broadPerMemory.reduce((sum, count) => sum + count, 0),
-    memories: broadPerMemory.length,
+    anchors: broadPerMemory.reduce((sum, { broad }) => sum + broad, 0),
+    memories: broadPerMemory.map(({ memoryId }) => memoryId),
   };
+}
+
+export function anchorEvidence(db: Db, ids: readonly string[]): readonly AnchorEvidence[] {
+  return db
+    .prepare(
+      `WITH judged AS (
+         SELECT i.memory_id, i.event, i.anchor, max(v.verdict = 'used') AS used
+         FROM injections i
+         JOIN verdicts v
+           ON v.memory_id = i.memory_id AND v.session_id = i.session_id AND v.at >= i.at
+         WHERE i.memory_id IN (${ids.map(() => "?").join(", ")}) AND i.anchor IS NOT NULL
+         GROUP BY i.memory_id, i.event, i.anchor, i.session_id)
+       SELECT m.id AS memoryId, listed.key + 1 AS position, judged.event,
+         count(*) AS judgedSessions, sum(judged.used) AS usedSessions
+       FROM judged
+       JOIN memories m ON m.id = judged.memory_id
+       JOIN json_each(${STORED_ANCHOR_LIST}) AS listed ON listed.value = judged.anchor
+       GROUP BY m.id, listed.key, judged.event`,
+    )
+    .all(...ids) as AnchorEvidence[];
 }
 
 export function readTriggers(db: Db): TriggerSummary {

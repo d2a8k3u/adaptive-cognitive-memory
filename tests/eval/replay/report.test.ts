@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { broadAnchorFaults } from "../../../src/authoring";
 import { RECALL_EVENT_NAMES, type RecallEventName } from "../../../src/db/events";
-import type { ArmCount, EventComparison, LineVerdicts, MatchRate } from "./compare";
+import type { ArmCount, EventComparison, LineVerdicts, MatchRate, NoiseEffect } from "./compare";
 import type { LabelScore } from "./model";
 import { type ReportInput, renderReport } from "./report";
-import type { TriggerSummary } from "./triggers";
+import type { AnchorEvidence, TriggerSummary } from "./triggers";
 
 const FIRST_ID = "01JAAAAAAAAAAAAAAAAAAAAAAA";
 const SECOND_ID = "01JBBBBBBBBBBBBBBBBBBBBBBB";
 const THIRD_ID = "01JCCCCCCCCCCCCCCCCCCCCCCC";
+const FOURTH_ID = "01JDDDDDDDDDDDDDDDDDDDDDDD";
+const FIFTH_ID = "01JEEEEEEEEEEEEEEEEEEEEEEE";
 
 const NOTHING_JUDGED: LabelScore = {
   judged: 0,
@@ -79,8 +81,41 @@ const FULL_TRIGGERS: TriggerSummary = {
     [FIRST_ID, 4],
     [THIRD_ID, 3],
   ]),
-  broad: { calls: 1000, anchors: 7, memories: 5 },
+  broad: {
+    calls: 1000,
+    anchors: 7,
+    memories: [FIRST_ID, SECOND_ID, THIRD_ID, FOURTH_ID, FIFTH_ID],
+  },
 };
+
+const FULL_NOISE: NoiseEffect = {
+  memories: [
+    {
+      memoryId: FIRST_ID,
+      old: { lines: 12, used: 2, notApplicable: 9 },
+      new: { lines: 4, used: 1, notApplicable: 0 },
+    },
+    {
+      memoryId: THIRD_ID,
+      old: { lines: 6, used: 1, notApplicable: 4 },
+      new: { lines: 5, used: 3, notApplicable: 2 },
+    },
+  ],
+  notApplicable: { old: 15, new: 9 },
+};
+
+const FULL_ANCHORS: readonly AnchorEvidence[] = [
+  { memoryId: FIRST_ID, position: 1, event: "PreToolUse", judgedSessions: 9, usedSessions: 2 },
+  {
+    memoryId: FIRST_ID,
+    position: 1,
+    event: "PostToolUseFailure",
+    judgedSessions: 3,
+    usedSessions: 0,
+  },
+  { memoryId: FIRST_ID, position: 2, event: "PreToolUse", judgedSessions: 5, usedSessions: 0 },
+  { memoryId: THIRD_ID, position: 1, event: "PreToolUse", judgedSessions: 4, usedSessions: 1 },
+];
 
 const FULL: ReportInput = {
   input: {
@@ -90,6 +125,7 @@ const FULL: ReportInput = {
     newArm: "0ff1ce00",
     window: { from: "2026-12-10T00:00:00.000Z", to: "2026-12-27T06:24:33.138Z" },
   },
+  repairs: { applied: 38, notInStore: 2 },
   sessions: {
     replayed: 40,
     skipped: {
@@ -246,10 +282,13 @@ const FULL: ReportInput = {
     { table: "injections", rows: 9120, unchanged: false },
     { table: "recall_events", rows: 1205, unchanged: true },
   ],
+  noise: FULL_NOISE,
+  anchors: FULL_ANCHORS,
 };
 
 const EMPTY: ReportInput = {
   ...FULL,
+  repairs: undefined,
   events: {
     keptSince: undefined,
     counts: RECALL_EVENT_NAMES.map((event) => ({
@@ -279,7 +318,11 @@ const EMPTY: ReportInput = {
     toolCallNoise: { noisiest: [], fromNoisiest: 0, notApplicable: 0 },
   },
   triggers: undefined,
+  noise: { memories: [], notApplicable: { old: 0, new: 0 } },
+  anchors: undefined,
 };
+
+const BROAD_TITLE = "Active memories with an anchor above the limit:";
 
 const FULL_TEXT = `# Replay of past recall
 
@@ -294,6 +337,8 @@ Past Claude Code sessions, replayed through an old and a new build of the plugin
 | Old build | \`da9a3d4\` |
 | New build | \`0ff1ce00\` |
 | Window | 2026-12-10T00:00:00.000Z to 2026-12-27T06:24:33.138Z |
+| Repairs applied | 38 |
+| Repairs not in the store copy | 2 |
 
 | Sessions | Count |
 |---|---|
@@ -395,12 +440,37 @@ A line that only one build shows counts under the event that showed it. Its verd
 |---|---|
 | Stored anchors above 5 of 100 tool calls | 7 in 5 active memories, 1000 tool calls recorded |
 
+Active memories with an anchor above the limit:
+
+- \`01JAAAAAAAAAAAAAAAAAAAAAAA\`
+- \`01JBBBBBBBBBBBBBBBBBBBBBBB\`
+- \`01JCCCCCCCCCCCCCCCCCCCCCCC\`
+- \`01JDDDDDDDDDDDDDDDDDDDDDDD\`
+- \`01JEEEEEEEEEEEEEEEEEEEEEEE\`
+
 | Rows kept by the schema change | Rows | Old columns unchanged |
 |---|---|---|
 | memories | 731 | yes |
 | verdicts | 4102 | yes |
 | injections | 9120 | no |
 | recall events | 1205 | yes |
+
+| The noisiest memories, old and new | Lines, old | Lines, new | Used, old | Used, new | Not applicable, old | Not applicable, new |
+|---|---|---|---|---|---|---|
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 12 | 4 | 2 | 1 | 9 | 0 |
+| \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | 6 | 5 | 1 | 3 | 4 | 2 |
+| Total | 18 | 9 | 3 | 4 | 13 | 2 |
+
+Their share of all not applicable lines before tool calls: 86.7% (13/15) in the old build, 22.2% (2/9) in the new build.
+
+| Anchors of the noisiest memories, old build | Anchor | Event | Sessions judged | Sessions used |
+|---|---|---|---|---|
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 1 | PreToolUse | 9 | 2 |
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 1 | PostToolUseFailure | 3 | 0 |
+| \`01JAAAAAAAAAAAAAAAAAAAAAAA\` | 2 | PreToolUse | 5 | 0 |
+| \`01JCCCCCCCCCCCCCCCCCCCCCCC\` | 1 | PreToolUse | 4 | 1 |
+
+Anchor is the position in the stored list of the memory, starting at 1.
 
 ## Labelled moments
 
@@ -517,6 +587,27 @@ describe("renderReport", () => {
     expect(text).toContain("| SessionStart | 0 | 0 | 0 | none judged | none judged |");
   });
 
+  it("says so when no repair ran and no noisy memory is known", () => {
+    const text = renderReport(EMPTY);
+
+    expect(text).toContain(
+      "| Repairs applied | none given |\n| Repairs not in the store copy | none given |",
+    );
+    expect(text).toContain(`The noisiest memories, old and new: none.
+
+Anchors of the noisiest memories: not measured, the old build stores no matched anchor.
+
+## Labelled moments`);
+    expect(text).not.toContain("Their share of all not applicable lines");
+    expect(text).not.toContain(BROAD_TITLE);
+  });
+
+  it("says so when no session judged an anchor of the noisiest memories", () => {
+    expect(renderReport({ ...FULL, anchors: [] })).toContain(
+      "Anchors of the noisiest memories: no session judged.\n\n## Labelled moments",
+    );
+  });
+
   it("says so when the new build mutes nothing by design", () => {
     const text = renderReport({ ...FULL, triggers: undefined });
 
@@ -534,22 +625,29 @@ describe("renderReport", () => {
   });
 
   it.each([
-    { calls: 999, value: "not measured, fewer than 1000 tool calls recorded" },
-    { calls: 1000, value: "7 in 5 active memories, 1000 tool calls recorded" },
-  ])("judges anchors at $calls calls as the plugin does", ({ calls, value }) => {
+    { calls: 999, value: "not measured, fewer than 1000 tool calls recorded", listed: false },
+    { calls: 1000, value: "7 in 5 active memories, 1000 tool calls recorded", listed: true },
+  ])("judges anchors at $calls calls as the plugin does", ({ calls, value, listed }) => {
     const broad = { ...FULL_TRIGGERS.broad, calls };
     const everyCall = { calls, matches: new Map([["git", calls]]) };
 
     const text = renderReport({ ...FULL, triggers: { ...FULL_TRIGGERS, broad } });
 
     expect(text).toContain(`| Stored anchors above 5 of 100 tool calls | ${value} |`);
-    expect(broadAnchorFaults(["git"], everyCall)).toHaveLength(value.startsWith("not") ? 0 : 1);
+    expect(text.includes(BROAD_TITLE)).toBe(listed);
+    expect(broadAnchorFaults(["git"], everyCall)).toHaveLength(listed ? 1 : 0);
   });
 
   it("does not depend on the order of its input", () => {
     const shuffled: ReportInput = {
       ...FULL,
-      triggers: { ...FULL_TRIGGERS, muted: FULL_TRIGGERS.muted.toReversed() },
+      triggers: {
+        ...FULL_TRIGGERS,
+        muted: FULL_TRIGGERS.muted.toReversed(),
+        broad: { ...FULL_TRIGGERS.broad, memories: FULL_TRIGGERS.broad.memories.toReversed() },
+      },
+      noise: { ...FULL_NOISE, memories: FULL_NOISE.memories.toReversed() },
+      anchors: FULL_ANCHORS.toReversed(),
       sessions: {
         ...FULL.sessions,
         skipped: {

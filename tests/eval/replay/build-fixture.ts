@@ -1,4 +1,4 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface BuildCopy {
@@ -30,4 +30,15 @@ export function alterFile(distDir: string, file: string, from: string, to: strin
     throw new Error(`${file} no longer contains: ${from}`);
   }
   writeFileSync(path, source.replace(from, to));
+}
+
+export function copyBuildWithoutTriggers(): BuildCopy {
+  const build = copyBuild();
+  const { distDir } = build;
+  renameSync(join(distDir, "db/triggers.js"), join(distDir, "db/anchor-mutes.js"));
+  alterFile(distDir, "search.js", '"./db/triggers"', '"./db/anchor-mutes"');
+  for (const file of ["db/verdicts.js", "db/memories.js"]) {
+    alterFile(distDir, file, '"./triggers"', '"./anchor-mutes"');
+  }
+  return build;
 }
