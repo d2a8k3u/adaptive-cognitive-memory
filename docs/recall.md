@@ -104,4 +104,4 @@ All muted triggers of a memory come back when:
 - the memory gets a `used` verdict, for example after `memory_search` found it. The earlier verdicts stay counted, so the next useless showing mutes a trigger again if `used` sessions are still at most 10% of its judged sessions.
 - its title, abstract, content or anchors are edited, with `memory_update` or a `memory_store` resolved as `UPDATE`. Counting then starts from zero. Editing only `questions` or `keywords` changes nothing.
 
-`memory_status` lists them under `muted_triggers`: how many there are for this project and user scope, and the newest 10 with the memory's id and title, the moment, the anchor, the judged and used sessions and the time it was muted.
+`memory_status` lists them under `muted_triggers`: how many there are for this project and user scope, and the newest 10 with the memory's id and title, the moment, the anchor, the judged and used sessions and the time it was muted. Superseded memories are left out.
