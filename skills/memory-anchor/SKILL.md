@@ -23,7 +23,7 @@ Recall before a tool call matches anchors only, so a procedure or constraint wit
 A muted trigger is an anchor that kept bringing up its memory where nobody used it. Propose the narrower anchors in batches and wait for approval, as above.
 
 1. `muted_triggers` in `memory_status` names the memory, the event, the anchor and its judged and used sessions. It shows the newest ones only, so call it again after each batch.
-2. Read the memory with `memory_get` and replace only that anchor with a longer command head, a path, a directory or a file name. Keep the other anchors.
+2. Read the memory with `memory_get` and replace only that anchor with a longer command head, a path, a directory or a file name. Keep the other anchors. An edit of title, abstract, content or anchors brings back all muted triggers of that memory, so narrow all of them in the same `memory_update` call.
 3. `memory_update` replaces the whole list and refuses it while one anchor matches too many calls. Narrow or drop the anchor it names in the same call.
 4. When nothing narrower fits, leave the memory as it is and say why.
 

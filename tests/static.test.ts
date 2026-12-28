@@ -738,6 +738,9 @@ describe("skills that repair stored memories", () => {
     expect(numberedStep(section, 2)).toContain(
       "Read the memory with `memory_get` and replace only that anchor with a longer command head, a path, a directory or a file name. Keep the other anchors.",
     );
+    expect(numberedStep(section, 2)).toContain(
+      "An edit of title, abstract, content or anchors brings back all muted triggers of that memory, so narrow all of them in the same `memory_update` call.",
+    );
     expect(numberedStep(section, 3)).toContain(
       "`memory_update` replaces the whole list and refuses it while one anchor matches too many calls. Narrow or drop the anchor it names in the same call.",
     );
