@@ -8,7 +8,7 @@ import {
   targetLookup,
 } from "../src/keys";
 
-const LONG_COMMAND_CAP_MS = 300;
+const LONG_COMMAND_CAP_MS = 2_000;
 const KEYS: MemoryKeys = {
   conflictKey: "project.primary_database",
   keywords: "postgres advisory-locks rds",
