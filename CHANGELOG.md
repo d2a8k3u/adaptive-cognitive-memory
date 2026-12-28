@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (2026-12-28)
 
 - Breaking: `memory_store` refuses a new memory without `questions`, or without `abstract` when the first sentence of `content` is longer than 200 characters. The error names what to add, so repeat the same call with it. Import and existing memories are unchanged.
 - The checkpoint after a failed command that later passed asks for what was expected, what happened, why and the correct call for next time, with that command in `anchors` and with recall questions.
