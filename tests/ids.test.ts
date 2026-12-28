@@ -169,6 +169,18 @@ describe("collectLocationFacts", () => {
     expect(collectLocationFacts(plain)).toEqual({ realpath: plain, gitCommonDir: undefined });
   });
 
+  it("waits for a git that needs more than two seconds to answer", () => {
+    const root = tempDir("acm-ids-slow-git-");
+    const gitDir = join(root, ".git");
+    mkdirSync(gitDir);
+    vi.stubEnv(
+      "PATH",
+      `${fakeGitDir(`#!/bin/sh\nsleep 2.2\nprintf '%s\\n' '${gitDir}' '${gitDir}'\n`)}:${process.env.PATH ?? ""}`,
+    );
+
+    expect(collectLocationFacts(root)).toMatchObject({ realpath: root, gitCommonDir: gitDir });
+  });
+
   it("throws when git is killed before answering, so identity never silently changes", () => {
     const plain = tempDir("acm-ids-killed-");
     vi.stubEnv("PATH", fakeGitDir("#!/bin/sh\nkill -KILL $$\n"));

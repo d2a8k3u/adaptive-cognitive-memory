@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ID_MAX_CHARS = void 0;
+exports.GIT_QUERY_TIMEOUT_MS = exports.ID_MAX_CHARS = void 0;
 exports.newId = newId;
 exports.isMemoryId = isMemoryId;
 exports.projectIdentity = projectIdentity;
@@ -15,7 +15,7 @@ const ulid_1 = require("ulid");
 const ulid = (0, ulid_1.monotonicFactory)();
 exports.ID_MAX_CHARS = 26;
 const PROJECT_ID_HEX_CHARS = 16;
-const GIT_QUERY_TIMEOUT_MS = 2_000;
+exports.GIT_QUERY_TIMEOUT_MS = 4_000;
 const LOCATION_LINE_COUNT = 2;
 const GIT_NOT_INSTALLED_CODE = "ENOENT";
 const DUBIOUS_OWNERSHIP = /detected dubious ownership in repository at '([^']+)'/;
@@ -108,7 +108,7 @@ function revParse(dir, ...queries) {
     return (0, node_child_process_1.execFileSync)("git", ["-C", dir, "rev-parse", "--path-format=absolute", ...queries], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
-        timeout: GIT_QUERY_TIMEOUT_MS,
+        timeout: exports.GIT_QUERY_TIMEOUT_MS,
     });
 }
 function queryGitLocation(dir) {

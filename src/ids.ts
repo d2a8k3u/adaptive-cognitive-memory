@@ -7,7 +7,7 @@ import { monotonicFactory } from "ulid";
 const ulid = monotonicFactory();
 export const ID_MAX_CHARS = 26;
 const PROJECT_ID_HEX_CHARS = 16;
-const GIT_QUERY_TIMEOUT_MS = 2_000;
+export const GIT_QUERY_TIMEOUT_MS = 4_000;
 const LOCATION_LINE_COUNT = 2;
 const GIT_NOT_INSTALLED_CODE = "ENOENT";
 const DUBIOUS_OWNERSHIP = /detected dubious ownership in repository at '([^']+)'/;
