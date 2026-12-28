@@ -6,6 +6,7 @@ import { redact, redactWithin } from "../src/redact";
 import { redactionSamples } from "./eval/fixtures";
 import { FAKE_SECRETS } from "./fixtures/secrets";
 
+const UNBROKEN_TEXT_CAP_MS = 2_000;
 const PATTERN_CASES = [
   {
     name: "aws access key",
@@ -223,6 +224,22 @@ describe("redact", () => {
     const hostPort = redact("connect postgres://db.internal:5432/app");
     expect(hostPort.text).toBe("connect postgres://db.internal:5432/app");
     expect(hostPort.found).toEqual([]);
+  });
+
+  it("redacts url credentials whose scheme follows other word characters", () => {
+    expect(redact("dsn=1postgres://admin:hunter2123@db.internal/app").text).toBe(
+      "dsn=1postgres://[REDACTED]@db.internal/app",
+    );
+  });
+
+  it("stays linear on 200,000 characters without a break", () => {
+    const text = "c".repeat(200_000);
+    const started = performance.now();
+    const result = redact(text);
+    const elapsedMs = performance.now() - started;
+
+    expect(result.text).toBe(text);
+    expect(elapsedMs).toBeLessThan(UNBROKEN_TEXT_CAP_MS);
   });
 
   it("leaves no secret in table, fts or wal after a store-shaped redacted insert", () => {
