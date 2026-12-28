@@ -20,6 +20,7 @@ const OLD_ENV = "REPLAY_OLD";
 const NEW_ENV = "REPLAY_NEW";
 const TRANSCRIPTS_ENV = "REPLAY_TRANSCRIPTS";
 const FROM_ENV = "REPLAY_FROM";
+export const REPAIRS_ENV = "REPLAY_REPAIRS";
 const DEFAULT_FROM = "2026-12-10T00:00:00.000Z";
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const OWNER_ONLY_DIR_MODE = 0o700;
@@ -60,9 +61,9 @@ function transcriptFolders(value: string): string[] {
   return folders;
 }
 
-function regularFile(path: string): string {
+function regularFile(name: string, path: string): string {
   if (existingStats(path)?.isFile() !== true) {
-    throw new Error(`${STORE_ENV} is not a regular file`);
+    throw new Error(`${name} is not a regular file`);
   }
   return realpathSync(path);
 }
@@ -140,9 +141,10 @@ export function replayConfig(env: NodeJS.ProcessEnv): ReplayConfig {
   const storeValue = required(env, STORE_ENV);
   const oldRef = required(env, OLD_ENV);
   const newRef = env[NEW_ENV];
+  const repairs = env[REPAIRS_ENV];
   const from = windowStart(env);
   const transcripts = transcriptFolders(transcriptsValue);
-  const store = regularFile(storeValue);
+  const store = regularFile(STORE_ENV, storeValue);
   refuseLiveStore(store, livePlaces(env, transcripts));
   refusePendingWal(store);
   return {
@@ -151,6 +153,7 @@ export function replayConfig(env: NodeJS.ProcessEnv): ReplayConfig {
     new: newRef ? commitOf(NEW_ENV, newRef) : { kind: "dist", dir: join(REPO_ROOT, "dist") },
     transcripts: [...new Set(transcripts.map((folder) => realpathSync(folder)))],
     from,
+    ...(repairs ? { repairs: regularFile(REPAIRS_ENV, repairs) } : {}),
   };
 }
 

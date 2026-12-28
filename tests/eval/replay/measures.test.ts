@@ -7,7 +7,7 @@ import { type Db, openDatabase } from "../../../src/db/database";
 import type { RecallEventName } from "../../../src/db/events";
 import type { FeedbackVerdict } from "../../../src/lifecycle";
 import type { MemoryKind, MemoryScope } from "../../../src/policy";
-import { type MeasureInput, olderUserRules, storeMeasures } from "./measures";
+import { isCutAbstract, type MeasureInput, olderUserRules, storeMeasures } from "./measures";
 
 const NEW_SINCE = "2026-11-27T00:00:00.000Z";
 const JUST_BEFORE_NEW_SINCE = "2026-11-26T23:59:59.999Z";
@@ -139,6 +139,26 @@ describe("storeMeasures", () => {
     expect(measures.activeMemories).toEqual({ memories: 10, cutAbstract: 3, withoutQuestions: 2 });
     expect(measures.newMemories).toEqual({ memories: 2, cutAbstract: 1, withoutQuestions: 1 });
     expect(measures.newSince).toBe(NEW_SINCE);
+  });
+
+  it.each([
+    { name: "194 characters", abstract: "a".repeat(194), cut: false },
+    { name: "195 characters", abstract: CUT_ABSTRACT, cut: true },
+    { name: "200 characters", abstract: "a".repeat(200), cut: true },
+    ...[".", "!", "?", ")", "`"].map((closing) => ({
+      name: `closed by ${closing}`,
+      abstract: `${CUT_ABSTRACT.slice(1)}${closing}`,
+      cut: false,
+    })),
+    { name: "194 code points with an emoji", abstract: `🚀${"a".repeat(193)}`, cut: false },
+    { name: "195 code points with an emoji", abstract: `🚀${"a".repeat(194)}`, cut: true },
+  ])("calls the same abstracts cut in SQL and in code: $name", ({ abstract, cut }) => {
+    memory("judged", { abstract });
+
+    expect({
+      sql: storeMeasures(db, INPUT).activeMemories.cutAbstract,
+      code: isCutAbstract(abstract),
+    }).toEqual({ sql: cut ? 1 : 0, code: cut });
   });
 
   it("sums not applicable verdicts before tool calls for the 20 noisiest memories and for all", () => {

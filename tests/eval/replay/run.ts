@@ -31,6 +31,7 @@ export interface PassInput {
   readonly replayed: ReadonlySet<string>;
   readonly from: string;
   readonly mode: "recorded" | "free";
+  readonly beforePass?: (store: OpenedDb) => Promise<void>;
   readonly beforeEvent?: (event: ReplayEvent, store: OpenedDb) => Promise<void>;
   readonly afterPass?: (store: OpenedDb) => void;
 }
@@ -310,6 +311,7 @@ export async function runPass(input: PassInput): Promise<PassResult> {
       if (engine.writers.settleTriggers !== undefined) {
         watchMutes(store.db);
       }
+      await input.beforePass?.(store);
       const result = await replayOnCopy(input, store, copy.envOf);
       input.afterPass?.(store);
       return result;

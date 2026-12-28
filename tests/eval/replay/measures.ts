@@ -48,7 +48,18 @@ export const LESSON_WINDOW_MINUTES = 15;
 const MINUTES_PER_DAY = 1440;
 const MS_PER_MINUTE = 60_000;
 const CUT_ABSTRACT_MIN_CHARS = 195;
+const CLOSING_CHARACTERS: readonly string[] = [".", "!", "?", ")", "`"];
+export const CUT_ABSTRACT_SQL = `length(abstract) >= ${CUT_ABSTRACT_MIN_CHARS}
+  AND substr(abstract, -1) NOT IN (${CLOSING_CHARACTERS.map((closing) => `'${closing}'`).join(", ")})`;
 export const NOISIEST_MEMORIES = 20;
+
+export function isCutAbstract(abstract: string): boolean {
+  const characters = [...abstract];
+  return (
+    characters.length >= CUT_ABSTRACT_MIN_CHARS &&
+    !CLOSING_CHARACTERS.includes(characters.at(-1) ?? "")
+  );
+}
 
 const JUDGED_PAIRS = `
   first_shown AS (SELECT session_id, memory_id, event, min(at) AS at
@@ -133,8 +144,7 @@ function activeMemoryForm(db: Db, createdSince: string): FormCount {
   return db
     .prepare(
       `SELECT count(*) AS memories,
-         count(*) FILTER (WHERE length(abstract) >= ${CUT_ABSTRACT_MIN_CHARS}
-           AND substr(abstract, -1) NOT IN ('.', '!', '?', ')', '\`')) AS cutAbstract,
+         count(*) FILTER (WHERE ${CUT_ABSTRACT_SQL}) AS cutAbstract,
          count(*) FILTER (WHERE questions = '[]') AS withoutQuestions
        FROM memories WHERE state = 'active' AND created_at >= ?`,
     )

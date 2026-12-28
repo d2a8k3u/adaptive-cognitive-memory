@@ -252,6 +252,25 @@ describe("replayConfig", () => {
     );
   });
 
+  it("takes a repairs file", () => {
+    const { root, env } = setup();
+    const file = write(join(root, "repairs.json"), "[]");
+    const link = join(root, "link.json");
+    symlinkSync(file, link);
+    expect(replayConfig({ ...env, REPLAY_REPAIRS: link }).repairs).toBe(file);
+    expect(replayConfig({ ...env, REPLAY_REPAIRS: "" })).not.toHaveProperty("repairs");
+  });
+
+  it.each([
+    ["a folder", "copy"],
+    ["nothing", "missing.json"],
+  ])("refuses a repairs path that names %s", (_kind, name) => {
+    const { root, env } = setup();
+    expect(() => replayConfig({ ...env, REPLAY_REPAIRS: join(root, name) })).toThrow(
+      new Error("REPLAY_REPAIRS is not a regular file"),
+    );
+  });
+
   it("reads a folder named twice once", () => {
     const { root, env } = setup();
     const alias = join(root, "alias");

@@ -24,7 +24,13 @@ import {
   snapshotEnd,
   storeOps,
 } from "./history";
-import { addMemory, addTransition, openFixtureStore, stateEverywhere } from "./store-fixture";
+import {
+  addMemory,
+  addTransition,
+  openFixtureStore,
+  revertToSchemaV9,
+  stateEverywhere,
+} from "./store-fixture";
 
 const DAY = "2026-12-14";
 const FROM = "2026-12-10T00:00:00.000Z";
@@ -312,11 +318,23 @@ describe("store history", () => {
     expect(mutedIds(store)).toEqual([]);
   });
 
-  it("rewinds a store that has no table for mutes", () => {
+  it("counts triggers from zero after a rewind", () => {
+    const store = newStore();
+    addMemory(store);
+    store.db.prepare("UPDATE memories SET triggers_restarted_at = ?").run(THIRD);
+
+    rewound(store);
+
+    expect(store.db.prepare("SELECT triggers_restarted_at FROM memories").pluck().all()).toEqual([
+      null,
+    ]);
+  });
+
+  it("rewinds a store that has no table for mutes and no column for restarted triggers", () => {
     const store = newStore();
     const id = addMemory(store, { state: "revoked" });
     addTransition(store, { memoryId: id, fromState: "active", toState: "revoked", at: FIRST });
-    store.db.exec("DROP TABLE muted_anchors");
+    revertToSchemaV9(store);
 
     rewound(store);
 

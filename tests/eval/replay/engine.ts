@@ -6,6 +6,7 @@ import type { loadConfig } from "../../../src/cfg";
 import type { OpenedDb, openDatabase } from "../../../src/db/database";
 import type { recordInjections, recordReceipt } from "../../../src/db/injections";
 import type { refreshImportance } from "../../../src/db/lifecycle";
+import type { updateMemory } from "../../../src/db/memories";
 import type { setVecState } from "../../../src/db/transitions";
 import type { settleTriggers } from "../../../src/db/triggers";
 import type { HostProfile, hostProfile } from "../../../src/host";
@@ -44,6 +45,7 @@ interface StoreWriters {
   readonly refreshImportance: typeof refreshImportance;
   readonly setVecState: typeof setVecState;
   readonly settleTriggers: typeof settleTriggers | undefined;
+  readonly updateMemory: typeof updateMemory;
 }
 
 export interface Engine {
@@ -190,6 +192,7 @@ export function loadEngine(distDir: string, locations: LocationCache): Engine {
     settleTriggers: existsSync(join(distDir, TRIGGERS_FILE))
       ? armFunction<typeof settleTriggers>(TRIGGERS_FILE, "settleTriggers")
       : undefined,
+    updateMemory: armFunction("db/memories.js", "updateMemory"),
   };
   const lookups = cachedLookups(
     {

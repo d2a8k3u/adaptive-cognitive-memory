@@ -35,6 +35,7 @@ import type {
   SessionSelection,
   TranscriptStats,
 } from "./model";
+import { applyRepairs, parseRepairs, type Repair } from "./repairs";
 import { type EventCount, renderReport } from "./report";
 import {
   clearLeftovers,
@@ -80,7 +81,12 @@ interface Past {
   readonly unknownToStore: number;
 }
 
-type VaryingPassInput = Pick<PassInput, "mode" | "beforeEvent" | "afterPass">;
+interface RepairsFile {
+  readonly sha256: string;
+  readonly repairs: readonly Repair[];
+}
+
+type VaryingPassInput = Pick<PassInput, "mode" | "beforePass" | "beforeEvent" | "afterPass">;
 
 type SharedPassInput = Omit<PassInput, "engine" | "distDir" | keyof VaryingPassInput>;
 
@@ -174,10 +180,19 @@ function storeSessions(history: StoreHistory, { from }: ReplayWindow): ReadonlyS
   );
 }
 
+function readRepairs(path: string): RepairsFile {
+  const content = readFileSync(path);
+  return {
+    sha256: createHash("sha256").update(content).digest("hex"),
+    repairs: parseRepairs(content.toString("utf8")),
+  };
+}
+
 function inputDigest(
   storeSha256: string,
   events: readonly ReplayEvent[],
   { facts, repositories }: LocationCache,
+  repairsSha256: string | undefined,
 ): string {
   const locations = [
     ...[...facts].map(([dir, { realpath, gitCommonDir, dubiousRepository }]) =>
@@ -193,6 +208,9 @@ function inputDigest(
   }
   for (const location of locations) {
     hash.update(`${location}\n`);
+  }
+  if (repairsSha256 !== undefined) {
+    hash.update(`repairs ${repairsSha256}\n`);
   }
   return hash.digest("hex");
 }
@@ -241,6 +259,17 @@ function searchBeforeEvent(
       key,
       rows.map(({ id }) => id),
     );
+  };
+}
+
+function repairBeforePass(
+  { engine }: Arm,
+  repairs: readonly Repair[],
+  log: Log,
+): NonNullable<PassInput["beforePass"]> {
+  return async (store) => {
+    const { applied, notInStore } = await applyRepairs(engine, store, repairs);
+    log(`repairs applied: ${applied}, not in the store copy: ${notInStore}`);
   };
 }
 
@@ -306,6 +335,7 @@ async function runPasses(
   newArm: Arm,
   shared: SharedPassInput,
   drawsSheet: boolean,
+  repairs: readonly Repair[] | undefined,
   log: Log,
 ): Promise<Passes> {
   const passOf = async (name: string, { engine, distDir }: Arm, varying: VaryingPassInput) => {
@@ -323,6 +353,7 @@ async function runPasses(
     }),
     newFree: await passOf("new build", newArm, {
       mode: "free",
+      ...(repairs === undefined ? {} : { beforePass: repairBeforePass(newArm, repairs, log) }),
       ...(newArm.engine.writers.settleTriggers === undefined
         ? {}
         : {
@@ -341,6 +372,7 @@ async function replay(
   outputDir: string,
   { workDir, snapshot: { db, sha256 }, log }: ReplayRun,
 ): Promise<Results> {
+  const repairsFile = config.repairs === undefined ? undefined : readRepairs(config.repairs);
   const history = readHistory(db);
   const window = windowOf(config.from, history);
   log(`window ${window.from} to ${window.to}`);
@@ -361,6 +393,7 @@ async function replay(
     newArm,
     { storePath: config.store, workDir, history, events, replayed, from: window.from },
     knownSheet === undefined,
+    repairsFile?.repairs,
     log,
   );
 
@@ -379,7 +412,7 @@ async function replay(
     });
   log(`label sheet: ${draw.moments.length} moments, ${labels.length} judged`);
 
-  const digest = inputDigest(sha256, events, locations);
+  const digest = inputDigest(sha256, events, locations, repairsFile?.sha256);
   const oldestRecallEvent = history.recallEvents[0]?.at;
   const keptSince =
     oldestRecallEvent !== undefined && oldestRecallEvent < window.from

@@ -17,9 +17,11 @@ import type { OpenedDb } from "../../../src/db/database";
 import type { RecallEventName } from "../../../src/db/events";
 import { recordInjections, recordReceipt } from "../../../src/db/injections";
 import { SCHEMA_VERSION } from "../../../src/db/schema";
+import { TRIGGER_MUTE_MIN_JUDGED_SESSIONS } from "../../../src/lifecycle";
 import { type Engine, loadEngine, newLocationCache } from "./engine";
 import { readHistory, type StoreHistory } from "./history";
 import type { ReplayEvent, ShownLines } from "./model";
+import { applyRepairs } from "./repairs";
 import { clearLeftovers, createWorkFolder, joinRecorded, type PassInput, runPass } from "./run";
 import { addMemory, openFixtureStore } from "./store-fixture";
 
@@ -556,6 +558,97 @@ describe("replay pass", () => {
     await expect(pass).rejects.toThrow("1 of 1 PreToolUse events failed");
     expect(seen).toEqual({ inside: true, folderMode: 0o700, copyMode: 0o600 });
     expect(readdirSync(snapshot.workDir)).toEqual([]);
+  });
+
+  it("runs beforePass before the rewind", async () => {
+    const snapshot = snapshotStore((store, projectId) => {
+      addMemory(store, { projectId });
+    });
+    const triggerState = ({ db }: OpenedDb) => ({
+      restarted: db.prepare("SELECT triggers_restarted_at FROM memories").pluck().all(),
+      muted: db.prepare("SELECT anchor FROM muted_anchors").pluck().all(),
+    });
+    const seen: unknown[] = [];
+
+    await runPass(
+      passInput(snapshot, repeated(1, "PreToolUse"), {
+        engine: firing(async () => ({ ids: [], degraded: false })),
+        beforePass: async (store) => {
+          store.db.prepare("UPDATE memories SET triggers_restarted_at = ?").run(at(0));
+          store.db
+            .prepare(
+              `INSERT INTO muted_anchors (memory_id, event, anchor, muted_at, judged_sessions, used_sessions)
+               SELECT id, 'PreToolUse', ?, ?, 10, 0 FROM memories`,
+            )
+            .run(DEPLOY, at(0));
+          seen.push(triggerState(store));
+        },
+        beforeEvent: async (_event, store) => {
+          seen.push(triggerState(store));
+        },
+      }),
+    );
+
+    expect(seen).toEqual([
+      { restarted: [at(0)], muted: [DEPLOY] },
+      { restarted: [null], muted: [] },
+    ]);
+  });
+
+  it("removes the copy when beforePass fails", async () => {
+    const snapshot = snapshotStore();
+
+    const pass = runPass(
+      passInput(snapshot, [], {
+        beforePass: async () => {
+          throw new TypeError(PRIVATE_TEXT);
+        },
+      }),
+    );
+
+    await expect(pass).rejects.toThrow(new TypeError(PRIVATE_TEXT));
+    expect(readdirSync(snapshot.workDir)).toEqual([]);
+  });
+
+  it("mutes a repaired memory", async () => {
+    const sessions = Array.from({ length: TRIGGER_MUTE_MIN_JUDGED_SESSIONS }, (_, index) => ({
+      sessionId: `s${index}`,
+      firedMs: index * 60_000,
+    }));
+    const narrower = `${DEPLOY} staging`;
+    let noisy = "";
+    const snapshot = snapshotStore((store, projectId) => {
+      noisy = addMemory(store, { projectId, kind: "procedure", anchors: [DEPLOY] });
+      const judge = store.db.prepare(
+        `INSERT INTO verdicts (session_id, memory_id, verdict, at)
+         VALUES (?, ?, 'not_applicable', ?)`,
+      );
+      for (const { sessionId, firedMs } of sessions) {
+        judge.run(sessionId, noisy, at(firedMs + 1000));
+      }
+    });
+    const events = [...sessions, { sessionId: "last", firedMs: sessions.length * 60_000 }].map(
+      ({ sessionId, firedMs }) =>
+        hookEvent(sessionId, firedMs, snapshot.projectDir, { command: narrower }, sessionId),
+    );
+    let muted: unknown;
+
+    await runPass(
+      passInput(snapshot, events, {
+        mode: "free",
+        replayed: new Set(events.map(({ sessionId }) => sessionId)),
+        beforePass: async (store) => {
+          await applyRepairs(engine, store, [
+            { id: noisy, batch: 1, basis: at(0), decision: "open", anchors: [narrower] },
+          ]);
+        },
+        afterPass: ({ db }) => {
+          muted = db.prepare("SELECT memory_id, anchor FROM muted_anchors").raw().all();
+        },
+      }),
+    );
+
+    expect(muted).toEqual([[noisy, narrower]]);
   });
 
   it("reads the store after the last event", async () => {

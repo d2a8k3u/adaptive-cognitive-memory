@@ -97,6 +97,7 @@ const SIDE_TABLES = [
   "recall_events",
 ] as const;
 const MUTES_TABLE = "muted_anchors";
+const TRIGGERS_RESTARTED_COLUMN = "triggers_restarted_at";
 const COUNT_VERDICT_SQL: Readonly<Record<FeedbackVerdict, string | undefined>> = {
   used: "UPDATE memories SET used_count = used_count + 1 WHERE id = ?",
   wrong: "UPDATE memories SET wrong_count = wrong_count + 1 WHERE id = ?",
@@ -322,6 +323,12 @@ function hasTable(db: Db, name: string): boolean {
   );
 }
 
+function hasColumn(db: Db, table: string, name: string): boolean {
+  return (
+    db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").get(table, name) !== undefined
+  );
+}
+
 export function rewind(engine: Engine, store: OpenedDb, history: StoreHistory, from: string): void {
   const { db } = store;
   db.transaction(() => {
@@ -332,6 +339,9 @@ export function rewind(engine: Engine, store: OpenedDb, history: StoreHistory, f
     const sideTables = hasTable(db, MUTES_TABLE) ? [...SIDE_TABLES, MUTES_TABLE] : SIDE_TABLES;
     for (const table of sideTables) {
       db.prepare(`DELETE FROM ${table}`).run();
+    }
+    if (hasColumn(db, "memories", TRIGGERS_RESTARTED_COLUMN)) {
+      db.prepare(`UPDATE memories SET ${TRIGGERS_RESTARTED_COLUMN} = NULL`).run();
     }
     rewindStates(engine, store, history, from);
     refreshInjectionCounters(

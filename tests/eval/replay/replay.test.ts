@@ -519,6 +519,94 @@ describe("replay run", () => {
   });
 });
 
+describe("replay with a repairs file", () => {
+  function withRepairs(run: Fixture, repairs: readonly JsonRecord[]): Fixture {
+    const path = join(dirname(run.config.store), "repairs.json");
+    writeFileSync(path, JSON.stringify(repairs));
+    return { ...run, config: { ...run.config, repairs: path } };
+  }
+
+  function openRepair(id: string, fields: JsonRecord): JsonRecord {
+    return { id, batch: 1, basis: clock("08:00:00"), decision: "open", ...fields };
+  }
+
+  it("applies the file to the new build only", async () => {
+    const run = fixture();
+    await replayed(run);
+    const without = output(run, "report.md");
+    const absent = "01HZZZZZZZZZZZZZZZZZZZZZZ1";
+
+    const lines = await replayed(
+      withRepairs(run, [
+        openRepair(run.deployMemory, { anchors: [`${MARKER} elsewhere`] }),
+        openRepair(absent, { anchors: [`${MARKER} elsewhere`] }),
+      ]),
+    );
+
+    const report = output(run, "report.md");
+    expect(cells(without, "Used, lost")).toEqual(["0", "0", "0", "0"]);
+    expect(cells(report, "Used, lost")).toEqual(["0", "0", "1", "0"]);
+    const oldLines = (text: string) =>
+      ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUseFailure"].map(
+        (event) => cells(text, event)[0],
+      );
+    expect(oldLines(report)).toEqual(oldLines(without));
+    expect(lines).toContainEqual(
+      expect.stringMatching(/ s · repairs applied: 1, not in the store copy: 1$/),
+    );
+  });
+
+  it("writes the same report twice with a repairs file", async () => {
+    const run = fixture();
+    const digest = () => cells(output(run, "report.md"), "Digest of the replayed input")[0];
+    const proposing = (question: string) =>
+      withRepairs(run, [openRepair(run.deployMemory, { questions: [question] })]);
+    await replayed(run);
+    const withoutFile = digest();
+
+    await replayed(proposing("How do I log in?"));
+    const first = output(run, "report.md");
+    const withFile = digest();
+    await replayed(proposing("How do I log in?"));
+    const second = output(run, "report.md");
+    await replayed(proposing("Which token do I need?"));
+
+    expect(second).toBe(first);
+    expect(new Set([withoutFile, withFile, digest()]).size).toBe(3);
+  });
+
+  it("keeps repair text out of report, manifest and log", async () => {
+    const run = fixture();
+
+    const lines = await replayed(
+      withRepairs(run, [
+        openRepair(run.deployMemory, {
+          reason: `${MARKER} reason`,
+          abstract: `${MARKER} log in first.`,
+          anchors: [`${MARKER} deploy`],
+          questions: [`Where is ${MARKER}?`],
+        }),
+      ]),
+    );
+
+    const written = [output(run, "report.md"), output(run, "manifest.json"), ...lines].join("\n");
+    expect(written).toContain("repairs applied: 1, not in the store copy: 0");
+    expect(written).not.toContain(MARKER);
+  });
+
+  it("stops on a bad repairs file before a build is loaded", async () => {
+    const run = withRepairs(fixture(), [openRepair(MARKER, {})]);
+    const lines: string[] = [];
+
+    await expect(runReplay(run.config, run.outputDir, (line) => lines.push(line))).rejects.toThrow(
+      new Error("REPLAY_REPAIRS entry 1: id is missing or not usable"),
+    );
+
+    expect(lines.filter((line) => line.includes("builds: "))).toEqual([]);
+    expect(readdirSync(run.outputDir)).toEqual([]);
+  });
+});
+
 describe("replay stops before a transcript is opened", () => {
   it.each([
     { name: "is empty", seed: () => {} },

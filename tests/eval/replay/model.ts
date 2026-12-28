@@ -112,4 +112,5 @@ export interface ReplayConfig {
   readonly new: ArmSource;
   readonly transcripts: readonly string[];
   readonly from: string;
+  readonly repairs?: string;
 }
