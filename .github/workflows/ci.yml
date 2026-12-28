@@ -30,6 +30,12 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - name: Keep test stores on a RAM disk, away from slow disk syncs
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/test-stores"
+          sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs "$RUNNER_TEMP/test-stores"
+          echo "TMPDIR=$RUNNER_TEMP/test-stores" >> "$GITHUB_ENV"
       - run: npm run check
       - run: npm run build
       - name: Syntax-check the committed dist
