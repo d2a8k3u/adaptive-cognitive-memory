@@ -58,6 +58,7 @@ const TIMED_OUT_METADATA =
 const clients: Client[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const client of clients.splice(0)) {
@@ -88,6 +89,10 @@ function isolatedStore(): Config {
   vi.stubEnv("CLAUDE_PLUGIN_OPTION_DOWNLOAD_MODEL", undefined);
   vi.stubEnv("NODE_OPTIONS", undefined);
   return seedConfig(dataDir, testModelCacheDir);
+}
+
+function neverKillEngine(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 }
 
 function promptAsyncStub(results: readonly { error?: unknown }[] = []): PromptAsyncStub {
@@ -278,6 +283,7 @@ describe("OpenCode chat.message", () => {
   it(
     "appends the session recall once and the prompt recall as synthetic parts that sort after every part",
     async () => {
+      neverKillEngine();
       const config = isolatedStore();
       const sessionID = "ses_7c1d2e3f4a01AbCdEfGhIjKlMn";
       const pinnedId = newId();
@@ -351,6 +357,7 @@ describe("OpenCode chat.message", () => {
   it(
     "shows a session-start rule once in the first message and again at the next match",
     async () => {
+      neverKillEngine();
       const config = isolatedStore();
       const sessionID = "ses_7c1d2e3f4a03AbCdEfGhIjKlMn";
       const ruleId = newId();
