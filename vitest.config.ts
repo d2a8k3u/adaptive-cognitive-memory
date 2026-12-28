@@ -7,6 +7,8 @@ export const testModelCacheDir = join(testCacheRoot, "models");
 
 const testDataDir = join(testCacheRoot, "test-data");
 
+const HUNG_TEST_TIMEOUT_MS = 30_000;
+
 export const testEmbedDeadlineMs = 20_000;
 
 export const testModelEnv = {
@@ -21,5 +23,7 @@ export default defineConfig({
       ACM_DATA_DIR: testDataDir,
     },
     globalSetup: ["./tests/global-setup.ts"],
+    testTimeout: HUNG_TEST_TIMEOUT_MS,
+    hookTimeout: HUNG_TEST_TIMEOUT_MS,
   },
 });
