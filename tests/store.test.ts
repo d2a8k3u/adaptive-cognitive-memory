@@ -9,8 +9,10 @@ import { recordFeedback } from "../src/db/feedback";
 import {
   deleteMemory,
   deriveAbstract,
+  derivedAbstractIsCut,
   embedMissing,
   get,
+  hasExactDuplicate,
   type MemoryEnv,
   MemoryRejection,
   type StoreInput,
@@ -229,6 +231,18 @@ describe("store", () => {
     expect(deriveAbstract("no punctuation at all")).toBe("no punctuation at all");
     expect(deriveAbstract("  trimmed space  ")).toBe("trimmed space");
     expect(deriveAbstract(`${"a".repeat(250)}. tail`)).toBe("a".repeat(200));
+  });
+
+  it.each([
+    { name: "a 200-character sentence", sentence: `${"a".repeat(199)}.`, cut: false },
+    { name: "a 201-character sentence", sentence: `${"a".repeat(200)}.`, cut: true },
+    {
+      name: "a 201-character sentence whose secret shrinks when redacted",
+      sentence: `${"a".repeat(199 - FAKE_SECRETS.githubClassicLowercase.length)} ${FAKE_SECRETS.githubClassicLowercase}.`,
+      cut: false,
+    },
+  ])("says whether the abstract derived from $name is cut: $cut", ({ sentence, cut }) => {
+    expect(derivedAbstractIsCut(`${sentence} More detail here.`)).toBe(cut);
   });
 
   it("uses and redacts an explicit abstract override", async () => {
@@ -536,6 +550,29 @@ describe("two-phase write protocol", () => {
     expect(get(env, postgresId).support_count).toBe(2);
     expect(otherProject.action).toBe("created");
     expect(rowCount(env)).toBe(2);
+  });
+
+  it("finds an exact normalised duplicate only in the same project and never a revoked one", async () => {
+    const { env } = openEnv();
+    const postgres = written(await store(env, { ...POSTGRES, ...ADD }, PROJECT_ALPHA));
+    const respaced = {
+      ...POSTGRES,
+      content: "  the SERVICE stores   everything in postgresql 15. ",
+    };
+
+    const whileActive = [
+      hasExactDuplicate(env, POSTGRES, PROJECT_ALPHA),
+      hasExactDuplicate(env, respaced, PROJECT_ALPHA),
+      hasExactDuplicate(env, POSTGRES, PROJECT_BETA),
+    ];
+    await store(
+      env,
+      { ...MYSQL, resolution: { action: "SUPERSEDE", target: postgres.id } },
+      PROJECT_ALPHA,
+    );
+
+    expect(whileActive).toEqual([true, true, false]);
+    expect(hasExactDuplicate(env, POSTGRES, PROJECT_ALPHA)).toBe(false);
   });
 });
 

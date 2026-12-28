@@ -24,8 +24,8 @@ const SECRET_PATTERNS = [
     },
     {
         name: "url_credentials",
-        regex: /([a-z][a-z0-9+.-]*:\/\/)[^\s:@/]*:[^\s:@/]+@/gi,
-        replacement: "$1[REDACTED]@",
+        regex: /(?<=[a-z0-9+.-]:\/\/)[^\s:@/]*:[^\s:@/]+@/gi,
+        replacement: "[REDACTED]@",
     },
     {
         name: "jwt",

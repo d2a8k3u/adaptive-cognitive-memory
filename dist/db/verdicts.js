@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.recordVerdicts = recordVerdicts;
 const lifecycle_1 = require("../lifecycle");
 const lifecycle_2 = require("./lifecycle");
+const triggers_1 = require("./triggers");
 function recordVerdicts(store, record) {
     const { db } = store;
     const insert = db.prepare(`INSERT INTO verdicts (session_id, memory_id, verdict, at)
@@ -17,5 +18,6 @@ function recordVerdicts(store, record) {
             }
         }
         (0, lifecycle_2.settleVerdictEvidence)(store, judged, record.at);
+        (0, triggers_1.settleTriggers)(db, record);
     }).immediate();
 }

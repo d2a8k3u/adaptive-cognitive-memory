@@ -22,6 +22,7 @@ const EMPTY_FACTS: StatusFacts = {
   verdictCoverage: { injections: 0, judged: 0 },
   openSignals: [],
   recentInjections: [],
+  mutedTriggers: { count: 0, newest: [] },
 };
 
 describe("statusReport", () => {
@@ -110,6 +111,7 @@ describe("statusReport", () => {
           at: "2026-10-14T11:00:00.000Z",
         },
       ],
+      muted_triggers: { count: 0, newest: [] },
     });
   });
 
@@ -161,6 +163,97 @@ describe("statusFacts", () => {
         { scope: "project", kind: "procedure", count: 2 },
         { scope: "user", kind: "procedure", count: 1 },
       ]);
+    } finally {
+      opened.db.close();
+    }
+  });
+
+  it("lists the newest 10 muted triggers this project can see", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "acm-status-"));
+    const opened = openDatabase(loadConfig({ CLAUDE_PLUGIN_DATA: dataDir, ACM_DATA_DIR: dataDir }));
+    try {
+      const insertMemory = opened.db.prepare(
+        `INSERT INTO memories (id, type, kind, scope, project_id, title, abstract, content,
+           created_at, updated_at)
+         VALUES (?, 'procedural', 'constraint', ?, ?, ?, 'a', 'c', ?, ?)`,
+      );
+      insertMemory.run("mem-own", "project", "proj-status", "own rule", NOW, NOW);
+      insertMemory.run("mem-user", "user", "proj-other", "user rule", NOW, NOW);
+      insertMemory.run("mem-other", "project", "proj-other", "other rule", NOW, NOW);
+      const mute = opened.db.prepare(
+        `INSERT INTO muted_anchors (memory_id, event, anchor, muted_at, judged_sessions,
+           used_sessions)
+         VALUES (?, 'PreToolUse', ?, ?, 10, 1)`,
+      );
+      const visible = 11;
+      for (let minute = 10; minute < 10 + visible; minute += 1) {
+        const id = minute % 2 === 0 ? "mem-own" : "mem-user";
+        mute.run(id, `a${minute}.ts`, `2026-10-14T10:${minute}:00.000Z`);
+      }
+      mute.run("mem-other", "hidden.ts", NOW);
+
+      const report = statusReport(statusFacts(opened.db, "proj-status"), NOW);
+
+      expect(report.muted_triggers.count).toBe(visible);
+      expect(report.muted_triggers.newest.map((trigger) => trigger.anchor)).toEqual(
+        [20, 19, 18, 17, 16, 15, 14, 13, 12, 11].map((minute) => `a${minute}.ts`),
+      );
+      expect(report.muted_triggers.newest[0]).toEqual({
+        id: "mem-own",
+        title: "own rule",
+        event: "PreToolUse",
+        anchor: "a20.ts",
+        judged_sessions: 10,
+        used_sessions: 1,
+        muted_at: "2026-10-14T10:20:00.000Z",
+      });
+    } finally {
+      opened.db.close();
+    }
+  });
+
+  it("leaves muted triggers of superseded memories out", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "acm-status-"));
+    const opened = openDatabase(loadConfig({ CLAUDE_PLUGIN_DATA: dataDir, ACM_DATA_DIR: dataDir }));
+    try {
+      const insertMemory = opened.db.prepare(
+        `INSERT INTO memories (id, type, kind, scope, project_id, title, abstract, content, state,
+           created_at, updated_at)
+         VALUES (?, 'procedural', 'constraint', 'project', 'proj-status', 't', 'a', 'c', ?, ?, ?)`,
+      );
+      const mute = opened.db.prepare(
+        `INSERT INTO muted_anchors (memory_id, event, anchor, muted_at, judged_sessions,
+           used_sessions)
+         VALUES (?, 'PreToolUse', 'deploy.ts', ?, 10, 1)`,
+      );
+      const seeds = [
+        ["mem-hypothesis", "hypothesis", "2026-10-14T10:10:00.000Z"],
+        ["mem-active", "active", "2026-10-14T10:11:00.000Z"],
+        ["mem-revoked", "revoked", "2026-10-14T10:12:00.000Z"],
+      ];
+      for (const [id, state, mutedAt] of seeds) {
+        insertMemory.run(id, state, NOW, NOW);
+        mute.run(id, mutedAt);
+      }
+
+      const { muted_triggers } = statusReport(statusFacts(opened.db, "proj-status"), NOW);
+
+      expect({
+        count: muted_triggers.count,
+        ids: muted_triggers.newest.map((trigger) => trigger.id),
+      }).toEqual({ count: 2, ids: ["mem-active", "mem-hypothesis"] });
+    } finally {
+      opened.db.close();
+    }
+  });
+
+  it("reports no muted trigger as an empty list", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "acm-status-"));
+    const opened = openDatabase(loadConfig({ CLAUDE_PLUGIN_DATA: dataDir, ACM_DATA_DIR: dataDir }));
+    try {
+      const report = statusReport(statusFacts(opened.db, "proj-status"), NOW);
+
+      expect(report.muted_triggers).toEqual({ count: 0, newest: [] });
     } finally {
       opened.db.close();
     }

@@ -14,7 +14,7 @@ const OPEN_SIGNALS: readonly OpenSignal[] = [
 describe("checkpoint", () => {
   it("names each distinct open signal once and closes every one of them", () => {
     expect(checkpoint(OPEN_SIGNALS, false, CLAUDE_STORE_TOOL)).toEqual({
-      text: 'Memory checkpoint: you were corrected about "nedelej"; the user asked you to remember "from now on"; you resolved a failing `pytest` — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish.',
+      text: 'Memory checkpoint: you were corrected about "nedelej"; the user asked you to remember "from now on"; you resolved a failing `pytest` — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish. For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.',
       closedIds: [11, 12, 13, 14],
     });
   });
@@ -44,7 +44,7 @@ describe("checkpoint", () => {
       const decided = checkpoint(open, false, CLAUDE_STORE_TOOL);
 
       expect(decided?.text.replaceAll("you resolved a failing ", "")).toBe(
-        `Memory checkpoint: ${listed} — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish.`,
+        `Memory checkpoint: ${listed} — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish. For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.`,
       );
       expect(decided?.closedIds).toEqual(open.map((signal) => signal.id));
     },

@@ -2,6 +2,8 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.storedKeyProblem = exports.storedKeys = exports.MemoryRejection = void 0;
 exports.deriveAbstract = deriveAbstract;
+exports.derivedAbstractIsCut = derivedAbstractIsCut;
+exports.hasExactDuplicate = hasExactDuplicate;
 exports.passageText = passageText;
 exports.resolveMemoryId = resolveMemoryId;
 exports.resolveVisibleMemoryId = resolveVisibleMemoryId;
@@ -25,6 +27,7 @@ const redact_1 = require("../redact");
 const search_1 = require("../search");
 const lifecycle_2 = require("./lifecycle");
 const transitions_1 = require("./transitions");
+const triggers_1 = require("./triggers");
 const visibility_1 = require("./visibility");
 const CANDIDATE_SOURCE_LIMIT = 10;
 const CANDIDATE_FTS_MAX_TERMS = 32;
@@ -81,10 +84,18 @@ exports.storedKeyProblem = {
     anchors: asStored(authoring_1.anchorsProblem, isTextList, (anchors) => (0, authoring_1.redactedAnchorProblem)(anchors, exports.storedKeys.anchors(anchors))),
     questions: asStored(authoring_1.questionsProblem, isTextList, (questions) => (0, authoring_1.questionsProblem)(exports.storedKeys.questions(questions))),
 };
-function deriveAbstract(content) {
+function firstSentence(content) {
     const text = content.trim();
-    const sentence = text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
-    return sentence.length > cfg_1.ABSTRACT_MAX_CHARS ? sentence.slice(0, cfg_1.ABSTRACT_MAX_CHARS) : sentence;
+    return text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
+}
+function deriveAbstract(content) {
+    return firstSentence(content).slice(0, cfg_1.ABSTRACT_MAX_CHARS);
+}
+function derivedAbstractIsCut(content) {
+    return firstSentence((0, redact_1.redactWithin)(content, cfg_1.CONTENT_MAX_CHARS)).length > cfg_1.ABSTRACT_MAX_CHARS;
+}
+function hasExactDuplicate(env, input, projectId) {
+    return exactDuplicate(env.db, prepareRow(input, projectId)) !== undefined;
 }
 function passageText(fields) {
     const tail = [fields.content, fields.keywords].filter((part) => part !== "");
@@ -182,6 +193,12 @@ function vectorsEdited(input) {
         input.keywords !== undefined ||
         input.questions !== undefined);
 }
+function triggersEdited(input) {
+    return (input.title !== undefined ||
+        input.abstract !== undefined ||
+        input.content !== undefined ||
+        input.anchors !== undefined);
+}
 function sameUpdateBasis(current, snapshot) {
     return UPDATE_BASIS_COLUMNS.every((column) => current[column] === snapshot[column]);
 }
@@ -203,11 +220,15 @@ async function updateFromSnapshot(env, snapshot, input) {
         if (!sameUpdateBasis(current, snapshot)) {
             return false;
         }
+        const now = nowIso();
         env.db
             .prepare(`UPDATE memories SET title = ?, abstract = ?, content = ?, keywords = ?, anchors = ?,
            questions = ?, content_hash = ?, updated_at = ?
          WHERE id = ?`)
-            .run(text.title, text.abstract, text.content, keys.keywords, keys.anchors, keys.questions, (0, policy_1.contentHash)(text.content), nowIso(), current.id);
+            .run(text.title, text.abstract, text.content, keys.keywords, keys.anchors, keys.questions, (0, policy_1.contentHash)(text.content), now, current.id);
+        if (triggersEdited(input)) {
+            (0, triggers_1.restartTriggers)(env.db, current.id, now);
+        }
         if (reembed) {
             replaceVectors(env, current, vectors);
         }
@@ -355,6 +376,7 @@ function rewrite(env, row, vectors, targetId, now) {
         .prepare(`UPDATE memories SET title = ?, abstract = ?, content = ?, value_text = ?, keywords = ?,
          anchors = ?, questions = ?, kind = ?, content_hash = ?, updated_at = ? WHERE id = ?`)
         .run(row.title, row.abstract, row.content, row.valueText, row.keywords, row.anchors, JSON.stringify(row.questions), row.kind, row.contentHash, now, targetId);
+    (0, triggers_1.restartTriggers)(env.db, targetId, now);
     replaceVectors(env, fetchMemoryRow(env.db, targetId), vectors);
     return withPromotion({ id: targetId, action: "updated" }, promote(env, targetId, row, vectors, now));
 }

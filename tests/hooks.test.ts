@@ -11,11 +11,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { anchorDigest } from "../src/breadth";
 import { type Config, loadConfig } from "../src/cfg";
 import { type OpenedDb, openDatabase } from "../src/db/database";
+import { recordInjections } from "../src/db/injections";
+import { recordVerdicts } from "../src/db/verdicts";
 import { embedPassage, modelCached } from "../src/embeddings";
 import { resolveProjectId } from "../src/ids";
 import { estimateTokens } from "../src/inject";
+import { TRIGGER_MUTE_MIN_JUDGED_SESSIONS } from "../src/lifecycle";
 import {
   acquireDownloadLock,
   downloadLockPath,
@@ -266,6 +270,15 @@ function sessionSignals(config: Config, sessionId: string): SignalRow[] {
   }
 }
 
+function failedHeads(config: Config): string[] {
+  const opened = openDatabase(config);
+  try {
+    return opened.db.prepare("SELECT head FROM command_failures").pluck().all() as string[];
+  } finally {
+    opened.db.close();
+  }
+}
+
 interface RecallEventRow {
   sessionId: string | null;
   event: string;
@@ -278,6 +291,43 @@ function recallEvents(config: Config): RecallEventRow[] {
     return opened.db
       .prepare("SELECT session_id AS sessionId, event, injected FROM recall_events ORDER BY id")
       .all() as RecallEventRow[];
+  } finally {
+    opened.db.close();
+  }
+}
+
+interface RecordedDigests {
+  event: string;
+  digests: string[] | null;
+}
+
+function recordedDigests(config: Config): RecordedDigests[] {
+  const opened = openDatabase(config);
+  try {
+    const rows = opened.db
+      .prepare("SELECT event, anchor_digests AS stored FROM recall_events ORDER BY id")
+      .all() as { event: string; stored: string | null }[];
+    return rows.map(({ event, stored }) => ({
+      event,
+      digests: stored === null ? null : (JSON.parse(stored) as string[]),
+    }));
+  } finally {
+    opened.db.close();
+  }
+}
+
+interface ShownLine {
+  event: string;
+  memoryId: string;
+  anchor: string | null;
+}
+
+function shownLines(config: Config): ShownLine[] {
+  const opened = openDatabase(config);
+  try {
+    return opened.db
+      .prepare("SELECT event, memory_id AS memoryId, anchor FROM injections ORDER BY rowid")
+      .all() as ShownLine[];
   } finally {
     opened.db.close();
   }
@@ -404,6 +454,67 @@ describe("hooks continuous capture", () => {
     expect(sessionSignals(config, "session-interrupt")).toEqual([]);
   });
 
+  it("names a loop by the command inside it", async () => {
+    const { env, config } = freshEnv();
+    const loop = "for run in 1 2; do npm test; done";
+
+    await spawnHook(env, bashEvent("session-loop", loop, "failed"));
+    await spawnHook(env, bashEvent("session-loop", loop, "passed"));
+
+    expect(sessionSignals(config, "session-loop")).toEqual([
+      { kind: "resolution", detail: "npm test", closedBy: null },
+    ]);
+  });
+
+  it("opens a moment for a failure without any output", async () => {
+    const { env, config } = freshEnv();
+    const silentFailure = JSON.stringify({
+      hook_event_name: "PostToolUseFailure",
+      cwd: CWD,
+      session_id: "session-silent",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+      tool_use_id: "toolu_silent",
+      error: "Exit code 1",
+      is_interrupt: false,
+    });
+
+    await spawnHook(env, silentFailure);
+    await spawnHook(env, bashEvent("session-silent", "npm test", "passed"));
+
+    expect(sessionSignals(config, "session-silent")).toEqual([
+      { kind: "resolution", detail: "npm test", closedBy: null },
+    ]);
+  });
+
+  it.each(["cd x", "for f in a b"])(
+    "writes nothing for a command without a real command: %s",
+    async (command) => {
+      const { env, config } = freshEnv();
+
+      const failed = await spawnHook(env, bashEvent("session-headless", command, "failed"));
+
+      expect(failed).toEqual({ code: 0, stdout: "", stderr: "" });
+      expect(failedHeads(config)).toEqual([]);
+      expect(sessionSignals(config, "session-headless")).toEqual([]);
+    },
+  );
+
+  it("resolves a failed command only when it passes itself", async () => {
+    const { env, config } = freshEnv();
+    const sessionId = "session-other-loop";
+
+    await spawnHook(env, bashEvent(sessionId, "for run in 1 2; do npm test; done", "failed"));
+    await spawnHook(env, bashEvent(sessionId, "for run in 1 2; do npm run lint; done", "passed"));
+    const afterOtherLoop = sessionSignals(config, sessionId);
+    await spawnHook(env, bashEvent(sessionId, "npm test", "passed"));
+
+    expect(afterOtherLoop).toEqual([]);
+    expect(sessionSignals(config, sessionId)).toEqual([
+      { kind: "resolution", detail: "npm test", closedBy: null },
+    ]);
+  });
+
   it("returns the checkpoint at the first ordinary stop only, never while a stop hook continues", async () => {
     const { env, config } = freshEnv();
     await resolveFailingCommand(env, "session-stop");
@@ -415,7 +526,7 @@ describe("hooks continuous capture", () => {
     expect(continuing).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(first.stderr).toBe("");
     expect(injectedContext(first, "Stop")).toBe(
-      "Memory checkpoint: you resolved a failing `pytest` — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish.",
+      "Memory checkpoint: you resolved a failing `pytest` — store the durable lesson under the memory rules with mcp__plugin_adaptive-cognitive-memory_memory__memory_store, or state that there is none, then finish. For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.",
     );
     expect(second).toEqual({ code: 0, stdout: "", stderr: "" });
     expect(sessionSignals(config, "session-stop")).toEqual([
@@ -729,6 +840,214 @@ describe("hooks pre-tool-use", () => {
     expect(context).not.toContain("BODY-MARKER");
     expect(estimateTokens(context)).toBeLessThanOrEqual(300);
   });
+
+  describe("with two matches and a budget for one", () => {
+    const olderOnExtension = "01J8GZSQHOOKCLOSEST000OLDER";
+    const newerOnPath = "01J8GZSQHOOKCLOSEST001NEWER";
+    const procedure = {
+      projectId: PROJECT_ID,
+      scope: "project",
+      type: "procedural",
+      kind: "procedure",
+      title: "component rule",
+      abstract:
+        "run the component checks from the repository root before the edit and keep the generated types in step with the props",
+      content: "body of the component rule",
+      importance: 0.5,
+    } as const;
+
+    async function editBothMatch(): Promise<{ result: HookResult; config: Config }> {
+      const { env, config } = freshEnv({ CLAUDE_PLUGIN_OPTION_PRETOOL_BUDGET_TOKENS: "100" });
+      await seedMemories(config, [
+        { ...procedure, id: olderOnExtension, anchors: [".vue"] },
+        { ...procedure, id: newerOnPath, anchors: ["src/a/b.vue"] },
+      ]);
+      const result = await spawnHook(
+        env,
+        JSON.stringify({
+          hook_event_name: "PreToolUse",
+          cwd: CWD,
+          session_id: "session-closest",
+          tool_name: "Edit",
+          tool_input: { file_path: join(CWD, "src/a/b.vue") },
+        }),
+      );
+      return { result, config };
+    }
+
+    it("shows the closest of two matches when the budget holds one", async () => {
+      const { result } = await editBothMatch();
+
+      const context = injectedContext(result, "PreToolUse");
+      expect([olderOnExtension, newerOnPath].filter((id) => context.includes(id))).toEqual([
+        newerOnPath,
+      ]);
+    });
+
+    it("stores nothing for a match the budget cut", async () => {
+      const { config } = await editBothMatch();
+
+      expect(shownLines(config)).toEqual([
+        { event: "PreToolUse", memoryId: newerOnPath, anchor: "src/a/b.vue" },
+      ]);
+    });
+  });
+
+  it("stores the closest matching anchor of a tool line", async () => {
+    const { env, config } = freshEnv();
+    const pushProcedure = "01J8GZSQHOOKANCHOR0000PUSH";
+    await seedMemories(config, [
+      {
+        id: pushProcedure,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "procedural",
+        kind: "procedure",
+        anchors: ["git", "git push"],
+        title: "push rule",
+        abstract: "rebase on the main branch before every push",
+        content: "body of the push rule",
+        importance: 0.5,
+      },
+    ]);
+
+    await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: CWD,
+        session_id: "session-anchor",
+        tool_name: "Bash",
+        tool_input: { command: "git push origin main" },
+      }),
+    );
+
+    expect(shownLines(config)).toEqual([
+      { event: "PreToolUse", memoryId: pushProcedure, anchor: "git push" },
+    ]);
+  });
+
+  it("shows nothing and records no line for a muted trigger, which still fires on a failure", async () => {
+    const { env, config } = freshEnv();
+    const pushRule = "01J8GZSQHOOKMUTED0000PUSH0";
+    await seedMemories(config, [
+      {
+        id: pushRule,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "procedural",
+        kind: "constraint",
+        anchors: ["git push"],
+        title: "push rule",
+        abstract: "rebase on the main branch before every push",
+        content: "body of the push rule",
+        importance: 0.5,
+      },
+    ]);
+    const opened = openDatabase(config);
+    try {
+      for (let session = 1; session < TRIGGER_MUTE_MIN_JUDGED_SESSIONS; session += 1) {
+        const sessionId = `session-past-${session}`;
+        recordInjections(opened, {
+          sessionId,
+          event: "PreToolUse",
+          at: `2026-10-14T10:0${session}:00.000Z`,
+          memoryIds: [pushRule],
+          anchors: new Map([[pushRule, "git push"]]),
+        });
+        recordVerdicts(opened, {
+          sessionId,
+          verdicts: { used: [], wrong: [], not_applicable: [pushRule] },
+          at: `2026-10-14T10:0${session}:30.000Z`,
+        });
+      }
+    } finally {
+      opened.db.close();
+    }
+    const push = (sessionId: string): string =>
+      JSON.stringify({
+        hook_event_name: "PreToolUse",
+        cwd: CWD,
+        session_id: sessionId,
+        tool_name: "Bash",
+        tool_input: { command: "git push origin main" },
+      });
+
+    const shown = await spawnHook(env, push("session-last-showing"));
+    await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "PostToolUse",
+        cwd: CWD,
+        session_id: "session-last-showing",
+        tool_name: FEEDBACK_TOOL_NAME,
+        tool_input: { not_applicable: [pushRule] },
+        tool_response: { memories: [{ id: pushRule, state: "active" }] },
+      }),
+    );
+    const linesBefore = shownLines(config).length;
+    const muted = await spawnHook(env, push("session-muted"));
+
+    expect(injectedContext(shown, "PreToolUse")).toContain("rebase on the main branch");
+    expect(muted).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(shownLines(config)).toHaveLength(linesBefore);
+    expect(recallEvents(config).filter((row) => row.sessionId === "session-muted")).toEqual([
+      { sessionId: "session-muted", event: "PreToolUse", injected: 0 },
+    ]);
+    const failed = await spawnHook(env, bashEvent("session-muted", "git push origin", "failed"));
+    expect(injectedContext(failed, "PostToolUseFailure")).toContain("rebase on the main branch");
+  });
+});
+
+describe("hooks shown lines without a trigger", () => {
+  it("stores no anchor for start and prompt lines", async () => {
+    const { env, config } = freshEnv();
+    const constraint = "01J8GZSQHOOKNOANCHOR0START";
+    const procedure = "01J8GZSQHOOKNOANCHOR0PROMP";
+    await seedMemories(config, [
+      {
+        id: constraint,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "semantic",
+        kind: "constraint",
+        anchors: ["git push"],
+        title: "release branch",
+        abstract: "release only from the main branch",
+        content: "body of the release rule",
+        importance: 0.5,
+      },
+      {
+        id: procedure,
+        projectId: PROJECT_ID,
+        scope: "project",
+        type: "procedural",
+        kind: "procedure",
+        anchors: ["deploy"],
+        title: "deploy steps",
+        abstract: "blue green deploy needs the maintenance flag",
+        content: "body of the deploy steps",
+        importance: 0.7,
+        vector: true,
+      },
+    ]);
+
+    await spawnHook(
+      env,
+      JSON.stringify({
+        hook_event_name: "SessionStart",
+        source: "startup",
+        cwd: CWD,
+        session_id: "session-no-anchor",
+      }),
+    );
+    await spawnHook(env, promptEvent("session-no-anchor", "how do we deploy blue green here"));
+
+    expect(shownLines(config)).toEqual([
+      { event: "SessionStart", memoryId: constraint, anchor: null },
+      { event: "UserPromptSubmit", memoryId: procedure, anchor: null },
+    ]);
+  });
 });
 
 const RECALL_GATED_SEEDS: readonly SeededMemory[] = [
@@ -788,6 +1107,53 @@ describe("hooks recall events", () => {
       { sessionId: "session-events", event: "PreToolUse", injected: 1 },
       { sessionId: null, event: "PreToolUse", injected: 0 },
     ]);
+  });
+
+  it("records hashes for every tool call and no text", async () => {
+    const { env, config } = freshEnv();
+    await seedMemories(config, RECALL_GATED_SEEDS);
+    const base = { cwd: CWD, session_id: "session-hashes" };
+    const toolCall = (toolName: string, toolInput: HookFields) => ({
+      ...base,
+      hook_event_name: "PreToolUse",
+      tool_name: toolName,
+      tool_input: toolInput,
+    });
+
+    for (const input of [
+      { ...base, hook_event_name: "SessionStart", source: "startup" },
+      { ...base, hook_event_name: "UserPromptSubmit", prompt: "ok" },
+      toolCall("Bash", { command: "pytest -q tests/test_refund.py" }),
+      toolCall("Bash", { command: "make build" }),
+      toolCall("Read", { file_path: join(CWD, "src/billing/tax.ts") }),
+      toolCall("Bash", {}),
+    ]) {
+      expect((await spawnHook(env, JSON.stringify(input))).stderr).toBe("");
+    }
+    await spawnHook(env, bashEvent("session-hashes", "pytest -q", "failed"));
+
+    const recorded = recordedDigests(config);
+    const hashed = (...anchors: readonly string[]) => anchors.map(anchorDigest);
+    expect(recorded).toEqual([
+      { event: "SessionStart", digests: null },
+      { event: "UserPromptSubmit", digests: null },
+      {
+        event: "PreToolUse",
+        digests: hashed("tests/test_refund.py", "tests/test_refund.py/", "pytest -q", "pytest"),
+      },
+      { event: "PreToolUse", digests: hashed("make build", "make") },
+      {
+        event: "PreToolUse",
+        digests: hashed("src/billing/tax.ts", "tax.ts", "src/billing/", "src/", ".ts", "Read"),
+      },
+      { event: "PreToolUse", digests: [] },
+      { event: "PostToolUseFailure", digests: null },
+    ]);
+    expect(
+      recorded
+        .flatMap(({ digests }) => digests ?? [])
+        .filter((text) => !/^[0-9a-f]{12}$/.test(text)),
+    ).toEqual([]);
   });
 
   it("prunes recall events to the newest 10,000 and drops session history older than 30 days at session start", async () => {
@@ -996,49 +1362,115 @@ describe("hooks session dedup", () => {
     expect(injectedContext(prompt, "UserPromptSubmit")).toContain(droppedId);
   }, 60_000);
 
-  it.each([
-    { kind: "constraint", atSessionStart: true, atPrompt: false },
-    { kind: "procedure", atSessionStart: false, atPrompt: true },
-  ] as const)(
-    "delivers a $kind once per session: at session start $atSessionStart, at the matching prompt $atPrompt",
-    async ({ kind, atSessionStart, atPrompt }) => {
+  describe("after a session start", () => {
+    const MEMORY_ID = "01J8GZSQHOOKDEDUP0000000BBBB";
+    const ABSTRACT = "blue green deploy needs the maintenance flag";
+    const START: HookFields = { hook_event_name: "SessionStart", source: "startup" };
+    const COMPACT_START: HookFields = { hook_event_name: "SessionStart", source: "compact" };
+    const MATCHING_PROMPT: HookFields = { hook_event_name: "UserPromptSubmit", prompt: ABSTRACT };
+    const READ_TAX: HookFields = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: join(CWD, "billing", "tax.py") },
+    };
+    const RUN_TESTS: HookFields = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "npm test" },
+    };
+    const MISSING_FILE_FAILURE: HookFields = {
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_input: { command: "node server.js" },
+      tool_use_id: "toolu_dedup",
+      error: "Exit code 1\nError: ENOENT: no such file or directory, open 'settings.json'",
+      is_interrupt: false,
+    };
+
+    async function showings(
+      seeded: Pick<SeededMemory, "kind" | "anchors" | "vector">,
+      events: readonly HookFields[],
+    ): Promise<{ shown: boolean[]; stderr: string }> {
       const { env, config } = freshEnv();
-      const memoryId = "01J8GZSQHOOKDEDUP0000000BBBB";
       await seedMemories(config, [
         {
-          id: memoryId,
+          id: MEMORY_ID,
           projectId: PROJECT_ID,
           scope: "project",
           type: "procedural",
-          kind,
           title: "deploy steps",
-          abstract: "blue green deploy needs the maintenance flag",
+          abstract: ABSTRACT,
           content: "BODY-MARKER-7d11 full runbook body",
           importance: 0.7,
-          vector: true,
+          ...seeded,
         },
       ]);
+      const results: HookResult[] = [];
+      for (const event of events) {
+        results.push(
+          await spawnHook(env, JSON.stringify({ cwd: CWD, session_id: "session-three", ...event })),
+        );
+      }
+      return {
+        shown: results.map(({ stdout }) => stdout.includes(MEMORY_ID)),
+        stderr: results.map(({ stderr }) => stderr).join(""),
+      };
+    }
 
-      const sessionStart = await spawnHook(
-        env,
-        JSON.stringify({ hook_event_name: "SessionStart", cwd: CWD, session_id: "session-three" }),
-      );
-      const prompt = await spawnHook(
-        env,
-        JSON.stringify({
-          hook_event_name: "UserPromptSubmit",
-          cwd: CWD,
-          session_id: "session-three",
-          prompt: "blue green deploy needs the maintenance flag",
-        }),
+    it.each([
+      { kind: "constraint", atFirstStart: true },
+      { kind: "procedure", atFirstStart: false },
+    ] as const)(
+      "shows a $kind at session start and once more at its first matching prompt",
+      async ({ kind, atFirstStart }) => {
+        const result = await showings({ kind, vector: true }, [
+          START,
+          MATCHING_PROMPT,
+          MATCHING_PROMPT,
+          COMPACT_START,
+          MATCHING_PROMPT,
+        ]);
+
+        expect(result).toEqual({ shown: [atFirstStart, true, false, true, true], stderr: "" });
+      },
+      60_000,
+    );
+
+    it.each([
+      { call: "Read of an anchored file", anchor: "billing/tax.py", event: READ_TAX },
+      { call: "anchored Bash command", anchor: "npm test", event: RUN_TESTS },
+    ])(
+      "shows a constraint from session start again at the first matching tool call: $call",
+      async ({ anchor, event }) => {
+        const result = await showings({ kind: "constraint", anchors: [anchor] }, [
+          START,
+          event,
+          event,
+        ]);
+
+        expect(result).toEqual({ shown: [true, true, false], stderr: "" });
+      },
+      60_000,
+    );
+
+    it("spends the one repeat across prompts and tool calls", async () => {
+      const result = await showings(
+        { kind: "constraint", anchors: ["billing/tax.py"], vector: true },
+        [START, READ_TAX, MATCHING_PROMPT],
       );
 
-      expect(sessionStart.stdout.includes(memoryId)).toBe(atSessionStart);
-      expect(prompt.stderr).toBe("");
-      expect(prompt.stdout.includes(memoryId)).toBe(atPrompt);
-    },
-    60_000,
-  );
+      expect(result).toEqual({ shown: [true, true, false], stderr: "" });
+    }, 60_000);
+
+    it("shows a line from session start again with a failure that names its error", async () => {
+      const result = await showings({ kind: "constraint", anchors: ["ENOENT"] }, [
+        START,
+        MISSING_FILE_FAILURE,
+      ]);
+
+      expect(result).toEqual({ shown: [true, true], stderr: "" });
+    }, 60_000);
+  });
 });
 
 describe("hooks feedback receipt", () => {

@@ -39,6 +39,7 @@ import { anyTermMatchExpression } from "../search";
 import type { Db } from "./database";
 import { applyTransition } from "./lifecycle";
 import { recordTransition, setVecState } from "./transitions";
+import { restartTriggers } from "./triggers";
 import { VISIBLE_TO_PROJECT } from "./visibility";
 
 export type { MemoryType };
@@ -251,10 +252,21 @@ export const storedKeyProblem = {
   ),
 } as const;
 
-export function deriveAbstract(content: string): string {
+function firstSentence(content: string): string {
   const text = content.trim();
-  const sentence = text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
-  return sentence.length > ABSTRACT_MAX_CHARS ? sentence.slice(0, ABSTRACT_MAX_CHARS) : sentence;
+  return text.match(/^[\s\S]*?[.!?](?=\s|$)/)?.[0] ?? text;
+}
+
+export function deriveAbstract(content: string): string {
+  return firstSentence(content).slice(0, ABSTRACT_MAX_CHARS);
+}
+
+export function derivedAbstractIsCut(content: string): boolean {
+  return firstSentence(redactWithin(content, CONTENT_MAX_CHARS)).length > ABSTRACT_MAX_CHARS;
+}
+
+export function hasExactDuplicate(env: MemoryEnv, input: StoreInput, projectId: string): boolean {
+  return exactDuplicate(env.db, prepareRow(input, projectId)) !== undefined;
 }
 
 export function passageText(fields: PassageFields): string {
@@ -388,6 +400,15 @@ function vectorsEdited(input: UpdateInput): boolean {
   );
 }
 
+function triggersEdited(input: UpdateInput): boolean {
+  return (
+    input.title !== undefined ||
+    input.abstract !== undefined ||
+    input.content !== undefined ||
+    input.anchors !== undefined
+  );
+}
+
 function sameUpdateBasis(current: MemoryRow, snapshot: MemoryRow): boolean {
   return UPDATE_BASIS_COLUMNS.every((column) => current[column] === snapshot[column]);
 }
@@ -414,6 +435,7 @@ async function updateFromSnapshot(
     if (!sameUpdateBasis(current, snapshot)) {
       return false;
     }
+    const now = nowIso();
     env.db
       .prepare(
         `UPDATE memories SET title = ?, abstract = ?, content = ?, keywords = ?, anchors = ?,
@@ -428,9 +450,12 @@ async function updateFromSnapshot(
         keys.anchors,
         keys.questions,
         contentHash(text.content),
-        nowIso(),
+        now,
         current.id,
       );
+    if (triggersEdited(input)) {
+      restartTriggers(env.db, current.id, now);
+    }
     if (reembed) {
       replaceVectors(env, current, vectors);
     }
@@ -667,6 +692,7 @@ function rewrite(
       now,
       targetId,
     );
+  restartTriggers(env.db, targetId, now);
   replaceVectors(env, fetchMemoryRow(env.db, targetId), vectors);
   return withPromotion(
     { id: targetId, action: "updated" },

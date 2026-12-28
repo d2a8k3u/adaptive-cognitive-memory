@@ -131,19 +131,22 @@ function toolCandidate(overrides: Partial<ToolCandidate> & { id: string }): Tool
     scope: "project",
     abstract: `abstract of ${overrides.id}`,
     validFrom: "2026-10-13T00:00:00.000Z",
-    anchorHit: false,
+    match: undefined,
     keyHit: false,
     ...overrides,
   };
 }
 
+const CLOSEST = { anchor: "src/app.ts", rank: 0 };
+const BROADER = { anchor: ".ts", rank: 3 };
+
 describe("selectToolMemories", () => {
   const candidates = [
     toolCandidate({ id: "procedure-key", keyHit: true }),
-    toolCandidate({ id: "fact-anchor", kind: "fact", anchorHit: true }),
-    toolCandidate({ id: "constraint-anchor", kind: "constraint", anchorHit: true }),
+    toolCandidate({ id: "fact-anchor", kind: "fact", match: CLOSEST }),
+    toolCandidate({ id: "constraint-anchor", kind: "constraint", match: CLOSEST }),
     toolCandidate({ id: "procedure-none" }),
-    toolCandidate({ id: "procedure-anchor", anchorHit: true }),
+    toolCandidate({ id: "procedure-anchor", match: CLOSEST }),
   ];
 
   it.each([
@@ -163,6 +166,21 @@ describe("selectToolMemories", () => {
       );
     },
   );
+
+  it("orders by rank before id, rows without a match last", () => {
+    const ranked = [
+      toolCandidate({ id: "a-keyed", keyHit: true }),
+      toolCandidate({ id: "b-broader", match: BROADER }),
+      toolCandidate({ id: "c-closest", match: CLOSEST }),
+      toolCandidate({ id: "d-closest", match: CLOSEST }),
+    ];
+    const gate: ToolGate = { kinds: ["procedure"], keywordSignal: true };
+    const orderOf = (rows: readonly ToolCandidate[]) =>
+      selectToolMemories(rows, gate, NOTHING_INJECTED).map((row) => row.id);
+    const expected = ["c-closest", "d-closest", "b-broader", "a-keyed"];
+
+    expect([orderOf(ranked), orderOf(ranked.toReversed())]).toEqual([expected, expected]);
+  });
 
   it("skips rows already injected in the session", () => {
     expect(

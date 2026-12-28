@@ -9,7 +9,8 @@
       "conflict_key": "project.primary_database",
       "cardinality": "single",
       "value_text": "MySQL 8",
-      "keywords": "database mysql storage"
+      "keywords": "database mysql storage",
+      "questions": ["In which database does the service keep its data?"]
     }
   }
 ]

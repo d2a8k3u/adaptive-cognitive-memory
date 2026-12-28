@@ -18,7 +18,7 @@ const CHECKPOINT_OPENING = "Memory checkpoint: ";
 const CHECKPOINT_LISTED_MOMENTS = 5;
 
 function checkpointRequest(storeTool: string): string {
-  return ` — store the durable lesson under the memory rules with ${storeTool}, or state that there is none, then finish.`;
+  return ` — store the durable lesson under the memory rules with ${storeTool}, or state that there is none, then finish. For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.`;
 }
 
 function signalClause(signal: OpenSignal): string {

@@ -16,6 +16,7 @@ const node_path_1 = require("node:path");
 const authoring_1 = require("./authoring");
 const cfg_1 = require("./cfg");
 const database_1 = require("./db/database");
+const events_1 = require("./db/events");
 const feedback_1 = require("./db/feedback");
 const listing_1 = require("./db/listing");
 const memories_1 = require("./db/memories");
@@ -295,6 +296,54 @@ function targetProjectId(deps, args) {
     const repository = targetRepository(args);
     return isToolError(repository) ? repository : (repository?.projectId ?? deps.projectId);
 }
+const MISSING_PART_REQUESTS = {
+    questions: "questions (3 to 6 short prompts a user would type when this memory matters, in English and the user's language)",
+    abstract: `abstract (one complete sentence of at most ${cfg_1.ABSTRACT_MAX_CHARS} characters in the form "When X, do Y, because Z"; the first sentence of content is longer)`,
+};
+function missingParts(input) {
+    const missing = [];
+    if (input.questions.length === 0) {
+        missing.push("questions");
+    }
+    if (input.abstract === undefined && (0, memories_1.derivedAbstractIsCut)(input.content)) {
+        missing.push("abstract");
+    }
+    return missing;
+}
+function writesRow(env, input, projectId) {
+    switch (input.resolution?.action) {
+        case "NOOP":
+            return false;
+        case undefined:
+        case "ADD":
+            return !(0, memories_1.hasExactDuplicate)(env, input, projectId);
+        case "UPDATE":
+        case "SUPERSEDE":
+            return true;
+    }
+}
+function recordedBroadAnchorFaults(env, anchors) {
+    return (0, authoring_1.broadAnchorFaults)(anchors, (0, events_1.toolCallUsage)(env.db, anchors));
+}
+function correctionRequest(missing, broadFaults) {
+    const additions = missing.length === 0
+        ? []
+        : [`add ${missing.map((part) => MISSING_PART_REQUESTS[part]).join(" and ")}`];
+    const separator = broadFaults.length === 0 ? "," : ";";
+    return `${[...additions, ...broadFaults].join("; ")}${separator} then repeat the same call`;
+}
+function refusedWrite(env, input, projectId) {
+    const missing = missingParts(input);
+    const nothingToCheck = missing.length === 0 && input.anchors.length === 0;
+    if (nothingToCheck || !writesRow(env, input, projectId)) {
+        return undefined;
+    }
+    const broad = recordedBroadAnchorFaults(env, input.anchors);
+    if (missing.length === 0 && broad.length === 0) {
+        return undefined;
+    }
+    return fieldError(missing[0] ?? "anchors", `nothing was stored: ${correctionRequest(missing, broad)}`);
+}
 async function memoryStore(deps, args) {
     const input = parseStoreArgs(args);
     if (isToolError(input)) {
@@ -312,7 +361,8 @@ async function memoryStore(deps, args) {
     if (restated !== undefined) {
         return fieldError("content", `content restates a line of ${restated.source}, which every session already loads; store only what a future session could not re-derive from the code, git history or CLAUDE.md`);
     }
-    return rejectionsAsToolErrors(async () => storeToolResult(await (0, memories_1.store)(deps.env, input, projectId), input));
+    return rejectionsAsToolErrors(async () => refusedWrite(deps.env, input, projectId) ??
+        storeToolResult(await (0, memories_1.store)(deps.env, input, projectId), input));
 }
 async function memorySearch(deps, args) {
     const query = requiredText(args, "query", cfg_1.CONTENT_MAX_CHARS);
@@ -474,7 +524,12 @@ async function memoryUpdate(deps, args) {
         return projectId;
     }
     return rejectionsAsToolErrors(async () => {
-        const updated = await (0, memories_1.updateMemory)(deps.env, editableId(deps, projectId, id), edits);
+        const memoryId = editableId(deps, projectId, id);
+        const broad = recordedBroadAnchorFaults(deps.env, anchors ?? []);
+        if (broad.length > 0) {
+            return fieldError("anchors", `nothing was updated: ${correctionRequest([], broad)}`);
+        }
+        const updated = await (0, memories_1.updateMemory)(deps.env, memoryId, edits);
         return withUnanchoredWarning(updated, updated);
     });
 }
@@ -554,7 +609,7 @@ const PROJECT_DIR_PROPERTY = { type: "string", maxLength: PROJECT_DIR_MAX_CHARS 
 exports.TOOL_DEFINITIONS = [
     {
         name: "memory_store",
-        description: "Store one durable lesson the moment it appears, without asking first: after a user correction the rule and its reason, a non-obvious convention you inferred, or the reasoning behind a solved problem (not the fix; the diff holds it). Store only what a future session could not re-derive from the code, git history or CLAUDE.md; content restating a line of CLAUDE.md, .claude/rules or the auto-memory MEMORY.md is rejected. English, one topic, insight first, searchable terms; scope=user only for facts that hold across projects. Always give kind, a stable lowercase dotted conflict_key naming the slot (project.primary_database, team.reviewers), cardinality, and value_text for a single-valued key. Add questions users would type when it matters, in English and their language. If the answer is needs_resolution, repeat the same call with resolution {action, target}: SUPERSEDE a changed single-valued fact, UPDATE to refine the same fact, NOOP when it is already known, ADD for a genuinely different memory.",
+        description: 'Store one durable lesson the moment it appears, without asking first: after a user correction the rule and its reason, a non-obvious convention you inferred, the reasoning behind a solved problem (not the fix; the diff holds it), or the correct call after a command failed. Store only what a future session could not re-derive from the code, git history or CLAUDE.md; content restating a line of CLAUDE.md, .claude/rules or MEMORY.md is rejected. English, one topic, insight first; scope=user only for facts that hold across projects. Always give kind, a stable lowercase dotted conflict_key naming the slot (project.primary_database), cardinality, value_text for a single-valued key, and, unless NOOP, questions users would type, in English and their language. abstract: one sentence, "When X, do Y, because Z". On needs_resolution, repeat the call with resolution {action, target}: SUPERSEDE a changed single-valued fact, UPDATE to refine the same fact, NOOP when already known, ADD for a different memory.',
         inputSchema: {
             type: "object",
             properties: {

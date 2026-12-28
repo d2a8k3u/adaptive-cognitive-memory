@@ -1,10 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.vecTableDdl = exports.questionsVecTableDdl = exports.schemaV9Ddl = exports.schemaV7Ddl = exports.schemaV6Ddl = exports.schemaV5Ddl = exports.schemaV4Ddl = exports.schemaV3Ddl = exports.schemaV2Ddl = exports.baselineDdl = exports.SchemaTooNewError = exports.SCHEMA_VERSION = void 0;
+exports.vecTableDdl = exports.questionsVecTableDdl = exports.schemaV10Ddl = exports.schemaV9Ddl = exports.schemaV7Ddl = exports.schemaV6Ddl = exports.schemaV5Ddl = exports.schemaV4Ddl = exports.schemaV3Ddl = exports.schemaV2Ddl = exports.baselineDdl = exports.SchemaTooNewError = exports.SCHEMA_VERSION = void 0;
 const cfg_1 = require("../cfg");
 const lifecycle_1 = require("../lifecycle");
 const events_1 = require("./events");
-exports.SCHEMA_VERSION = 9;
+exports.SCHEMA_VERSION = 10;
 class SchemaTooNewError extends Error {
 }
 exports.SchemaTooNewError = SchemaTooNewError;
@@ -210,6 +210,22 @@ exports.schemaV9Ddl = [
   )`,
     "CREATE INDEX verdicts_memory_at ON verdicts (memory_id, at)",
     "ALTER TABLE memories ADD COLUMN trial_started_at TEXT",
+];
+const TRIGGER_EVENT_CHECK_LIST = events_1.TRIGGER_EVENTS.map((event) => `'${event}'`).join(", ");
+exports.schemaV10Ddl = [
+    "ALTER TABLE injections ADD COLUMN anchor TEXT",
+    "ALTER TABLE recall_events ADD COLUMN anchor_digests TEXT",
+    "ALTER TABLE memories ADD COLUMN triggers_restarted_at TEXT",
+    `CREATE TABLE muted_anchors (
+    memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    event TEXT NOT NULL CHECK (event IN (${TRIGGER_EVENT_CHECK_LIST})),
+    anchor TEXT NOT NULL,
+    muted_at TEXT NOT NULL,
+    judged_sessions INTEGER NOT NULL,
+    used_sessions INTEGER NOT NULL,
+    PRIMARY KEY (memory_id, event, anchor)
+  )`,
+    "CREATE INDEX verdicts_memory_session ON verdicts (memory_id, session_id, at)",
 ];
 exports.questionsVecTableDdl = `CREATE VIRTUAL TABLE questions_vec USING vec0(
   question_id TEXT PRIMARY KEY,

@@ -8,6 +8,7 @@ import { type Db, openDatabase } from "../src/db/database";
 import { memoryStore, type ToolDeps } from "../src/tools";
 import { EXPORT_HEADER, parseImport, planImport } from "../src/transfer";
 import { FAKE_SECRETS } from "./fixtures/secrets";
+import { recordToolCalls } from "./fixtures/toolcalls";
 
 const SECRET = FAKE_SECRETS.githubClassicLowercase;
 const SUPERSEDED_ID = "01J8TRANSFER0000000000OLD1";
@@ -196,6 +197,37 @@ describe("cli export and import", () => {
     expect(
       withDb(target, (db) => db.prepare("SELECT count(*) FROM memories_vec").pluck().get()),
     ).toBe(0);
+  });
+
+  it("imports a memory without questions and with a cut abstract", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const target = pluginEnv();
+    const file = join(mkdtempSync(join(tmpdir(), "acm-transfer-files-")), "incomplete.jsonl");
+    const incomplete = { abstract: "a".repeat(200), content: `${"a".repeat(250)}. More detail.` };
+    writeFileSync(file, fileOf(EXPORT_HEADER, { ...VALID_MEMORY, ...incomplete }));
+
+    expect(await importFrom(target, file)).toBe(0);
+    expect(
+      withDb(target, (db) =>
+        db.prepare("SELECT id, abstract, content, questions FROM memories").all(),
+      ),
+    ).toEqual([{ id: VALID_MEMORY.id, ...incomplete, questions: "[]" }]);
+  });
+
+  it("imports a broad anchor on a store with history", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const target = pluginEnv();
+    const files = mkdtempSync(join(tmpdir(), "acm-transfer-files-"));
+    const [written, exported] = [join(files, "broad.jsonl"), join(files, "exported.jsonl")];
+    withDb(target, (db) => recordToolCalls(db, { calls: 1_000, matching: 1_000, anchor: "git" }));
+    const broad = { ...VALID_MEMORY, anchors: ["git"], questions: SEEDED_QUESTIONS };
+    writeFileSync(written, fileOf(EXPORT_HEADER, broad));
+
+    const codes = [await importFrom(target, written), await exportTo(target, exported)];
+
+    expect(codes).toEqual([0, 0]);
+    const [, memoryLine = "{}"] = readFileSync(exported, "utf8").split("\n");
+    expect(JSON.parse(memoryLine)).toEqual(broad);
   });
 
   it("exports a capped title and abstract holding an unredacted secret as lines the import accepts", async () => {
@@ -406,6 +438,7 @@ describe("cli export and import", () => {
         type: "semantic",
         kind: "fact",
         conflict_key: `test.round_trip_${index}`,
+        questions: [`What does round trip case ${index} check?`],
         resolution: { action: "ADD" },
         ...keys,
       });

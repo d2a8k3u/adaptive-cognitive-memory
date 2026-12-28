@@ -68,6 +68,17 @@ function recentInjections(db) {
        JOIN memories m ON m.id = i.memory_id ORDER BY i.at DESC LIMIT ?`)
         .all(status_1.STATUS_LIST_LIMIT);
 }
+function mutedTriggers(db, projectId) {
+    const visibleMutes = `FROM muted_anchors a JOIN memories m ON m.id = a.memory_id
+    WHERE ${visibility_1.VISIBLE_TO_PROJECT} AND m.state != 'revoked'`;
+    const { count } = db.prepare(`SELECT count(*) AS count ${visibleMutes}`).get(projectId);
+    const newest = db
+        .prepare(`SELECT m.id, m.title, a.event, a.anchor, a.judged_sessions AS judgedSessions,
+         a.used_sessions AS usedSessions, a.muted_at AS mutedAt
+       ${visibleMutes} ORDER BY a.muted_at DESC, m.id LIMIT ?`)
+        .all(projectId, status_1.STATUS_LIST_LIMIT);
+    return { count, newest };
+}
 function statusFacts(db, projectId) {
     return {
         projectId,
@@ -80,5 +91,6 @@ function statusFacts(db, projectId) {
         verdictCoverage: verdictCoverage(db),
         openSignals: openSignalFacts(db),
         recentInjections: recentInjections(db),
+        mutedTriggers: mutedTriggers(db, projectId),
     };
 }

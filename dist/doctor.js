@@ -34,7 +34,7 @@ const EMBEDDING_TIMEOUT_FIX = "the next prompt retries the embedding; if timeout
 const UNEMBEDDED_FIX = "restore the model (model-init) and sqlite-vec, then run node dist/cli.js reembed";
 const VEC_STATE_FIX = "restore sqlite-vec, then run node dist/cli.js reembed or restart the session's memory server";
 const FTS_FIX = "restore a backup or delete the database file to start fresh";
-const PROJECT_IDENTITY_FIX = "make the project directory readable and git answer git rev-parse --git-common-dir within 2 s there";
+const PROJECT_IDENTITY_FIX = `make the project directory readable and git answer git rev-parse --git-common-dir within ${ids_1.GIT_QUERY_TIMEOUT_MS / 1_000} s there`;
 const AUTO_MEMORY_FIX = 'to make this plugin the only durable memory, set "autoMemoryEnabled": false in .claude/settings.json (this project) or ~/.claude/settings.json (every project)';
 const RETENTION_FIX = `back up with node "${host_1.CLI_ENTRY}" export <file>, and move the database out of the plugin data directory: run the store move that ${PLUGIN_DATA} names (docs/storage.md)`;
 function errorMessage(error) {

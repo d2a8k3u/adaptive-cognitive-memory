@@ -11,7 +11,12 @@ import { lastExportAt } from "./db/transfer";
 import { driftedVecStateCount } from "./db/transitions";
 import { modelCached, modelCachePath } from "./embeddings";
 import { CLI_ENTRY, type HostProfile, hostProfile, resolveHost } from "./host";
-import { collectLocationFacts, type LocationFacts, projectIdentity } from "./ids";
+import {
+  collectLocationFacts,
+  GIT_QUERY_TIMEOUT_MS,
+  type LocationFacts,
+  projectIdentity,
+} from "./ids";
 import {
   DOWNLOAD_LOCK_STALE_MS,
   lockFresh,
@@ -89,8 +94,7 @@ const UNEMBEDDED_FIX =
 const VEC_STATE_FIX =
   "restore sqlite-vec, then run node dist/cli.js reembed or restart the session's memory server";
 const FTS_FIX = "restore a backup or delete the database file to start fresh";
-const PROJECT_IDENTITY_FIX =
-  "make the project directory readable and git answer git rev-parse --git-common-dir within 2 s there";
+const PROJECT_IDENTITY_FIX = `make the project directory readable and git answer git rev-parse --git-common-dir within ${GIT_QUERY_TIMEOUT_MS / 1_000} s there`;
 const AUTO_MEMORY_FIX =
   'to make this plugin the only durable memory, set "autoMemoryEnabled": false in .claude/settings.json (this project) or ~/.claude/settings.json (every project)';
 const RETENTION_FIX = `back up with node "${CLI_ENTRY}" export <file>, and move the database out of the plugin data directory: run the store move that ${PLUGIN_DATA} names (docs/storage.md)`;

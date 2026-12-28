@@ -46,6 +46,8 @@ On labelled prompts the gate was never fitted on, prompt recall injects the righ
 
 ![Hit rate, share of right lines and injections on negative cases for prompt, pre-tool and failed-command recall](docs/images/recall-quality.png)
 
+The chart shows the run of 2026-11-25; recall after a failed command has changed since, and [Evaluation](docs/evaluation.md#tool-recall) has the current numbers.
+
 ## Compared with claude-mem and Claude Code auto memory
 
 | | adaptive-cognitive-memory | claude-mem | Claude Code auto memory |

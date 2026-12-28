@@ -58,6 +58,7 @@ const TIMED_OUT_METADATA =
 const clients: Client[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const client of clients.splice(0)) {
@@ -88,6 +89,10 @@ function isolatedStore(): Config {
   vi.stubEnv("CLAUDE_PLUGIN_OPTION_DOWNLOAD_MODEL", undefined);
   vi.stubEnv("NODE_OPTIONS", undefined);
   return seedConfig(dataDir, testModelCacheDir);
+}
+
+function neverKillEngine(): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 }
 
 function promptAsyncStub(results: readonly { error?: unknown }[] = []): PromptAsyncStub {
@@ -154,6 +159,15 @@ function seedAnchoredMemory(config: Config, memory: AnchoredMemory): void {
          VALUES (?, 'procedural', ?, ?, 'project', ?, 'opencode memory', ?, 'body', 0.6, NULL, '2026-10-13T00:00:00.000Z', '2026-10-13T00:00:00.000Z')`,
       )
       .run(memory.id, memory.kind, JSON.stringify(memory.anchors), PROJECT_ID, memory.abstract);
+  } finally {
+    opened.db.close();
+  }
+}
+
+function markAsConstraint(config: Config, memoryId: string): void {
+  const opened = openDatabase(config);
+  try {
+    opened.db.prepare("UPDATE memories SET kind = 'constraint' WHERE id = ?").run(memoryId);
   } finally {
     opened.db.close();
   }
@@ -269,6 +283,7 @@ describe("OpenCode chat.message", () => {
   it(
     "appends the session recall once and the prompt recall as synthetic parts that sort after every part",
     async () => {
+      neverKillEngine();
       const config = isolatedStore();
       const sessionID = "ses_7c1d2e3f4a01AbCdEfGhIjKlMn";
       const pinnedId = newId();
@@ -335,6 +350,47 @@ describe("OpenCode chat.message", () => {
         expect(text.length).toBeLessThanOrEqual(CONTEXT_CHARS_MAX);
       }
       expect(second.parts).toHaveLength(1);
+    },
+    SPAWNED_TIMEOUT_MS,
+  );
+
+  it(
+    "shows a session-start rule once in the first message and again at the next match",
+    async () => {
+      neverKillEngine();
+      const config = isolatedStore();
+      const sessionID = "ses_7c1d2e3f4a03AbCdEfGhIjKlMn";
+      const ruleId = newId();
+      await seedMemories(config, [
+        {
+          id: ruleId,
+          projectId: PROJECT_ID,
+          scope: "project",
+          type: "procedural",
+          title: "Database migrations under load run in small batches",
+          abstract:
+            "Handle database migrations under load in batches of 500 rows with a 2 s lock timeout",
+          content: "Database migrations under load copy data in batches of 500 rows.",
+          importance: 0.5,
+        },
+      ]);
+      markAsConstraint(config, ruleId);
+      const engineErrors = stderrLines();
+      const hooks = await openPlugin();
+      const showingsPerMessage: number[] = [];
+
+      for (const suffix of ["AbCdEfGhIjKlMn", "QwErTyUiOpAsDf", "ZyXwVuTsRqPoNm"]) {
+        const message = chatOutput(sessionID, [
+          userPart(sessionID, openCodeId(nowTicks(), suffix), MIGRATION_PROMPT),
+        ]);
+        await hooks["chat.message"]!({ sessionID }, message);
+        showingsPerMessage.push(appendedTexts(message, 1).join("\n").split(ruleId).length - 1);
+      }
+
+      expect({ showingsPerMessage, engineErrors: engineErrors() }).toEqual({
+        showingsPerMessage: [1, 1, 0],
+        engineErrors: [],
+      });
     },
     SPAWNED_TIMEOUT_MS,
   );

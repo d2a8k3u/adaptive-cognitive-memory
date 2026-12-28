@@ -449,6 +449,7 @@ describe("Codex MCP server registered in config.toml", () => {
               cardinality: "single",
               value_text: "no deploys during the freeze",
               scope: "project",
+              questions: ["May the billing service be deployed while releases are frozen?"],
             },
           }),
         ),

@@ -72,5 +72,17 @@ function statusReport(facts, now) {
             age_seconds: ageSeconds(signal.openedAt, now),
         })),
         last_injections: facts.recentInjections,
+        muted_triggers: {
+            count: facts.mutedTriggers.count,
+            newest: facts.mutedTriggers.newest.map((trigger) => ({
+                id: trigger.id,
+                title: trigger.title,
+                event: trigger.event,
+                anchor: trigger.anchor,
+                judged_sessions: trigger.judgedSessions,
+                used_sessions: trigger.usedSessions,
+                muted_at: trigger.mutedAt,
+            })),
+        },
     };
 }

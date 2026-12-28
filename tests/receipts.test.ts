@@ -123,6 +123,32 @@ describe("recordInjections", () => {
       last_injected_at: at(3),
     });
   });
+
+  it("stores the matched anchor of each line, none when unknown", () => {
+    const opened = openStore();
+    seedMemory(opened, "mem-matched");
+    seedMemory(opened, "mem-unmatched");
+    const line = { event: "PreToolUse", at: at(1), memoryIds: ["mem-matched", "mem-unmatched"] };
+
+    recordInjections(opened, {
+      ...line,
+      sessionId: "session-a",
+      anchors: new Map([["mem-matched", "git push"]]),
+    });
+    recordInjections(opened, { ...line, sessionId: "session-b" });
+
+    expect(
+      opened.db
+        .prepare("SELECT session_id, memory_id, anchor FROM injections ORDER BY rowid")
+        .raw()
+        .all(),
+    ).toEqual([
+      ["session-a", "mem-matched", "git push"],
+      ["session-a", "mem-unmatched", null],
+      ["session-b", "mem-matched", null],
+      ["session-b", "mem-unmatched", null],
+    ]);
+  });
 });
 
 function judge(

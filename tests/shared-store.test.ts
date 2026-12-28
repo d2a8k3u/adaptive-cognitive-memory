@@ -145,6 +145,7 @@ async function storeVia(client: Client, memory: HostMemory): Promise<string> {
           value_text: memory.title,
           anchors: ["memory.sqlite"],
           scope: "project",
+          questions: [`What is the rule about ${memory.title}?`],
           resolution: { action: "ADD" },
         },
       }),

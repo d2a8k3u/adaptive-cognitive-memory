@@ -105,6 +105,7 @@ const DEGRADED_FIRST: StoreArguments = {
   value_text: "tests and linter before every commit",
   keywords: "commit lint unit tests generated files",
   anchors: [],
+  questions: ["What has to pass before a commit is made?"],
 };
 const DEGRADED_SECOND: StoreArguments = {
   title: "tests",
@@ -118,6 +119,7 @@ const DEGRADED_SECOND: StoreArguments = {
   value_text: "docker compose up db",
   keywords: "integration tests postgres docker compose",
   anchors: [],
+  questions: ["Which container do the integration tests need before they run?"],
 };
 
 const LIFECYCLE_RECEIPT_PROJECT = "receipting";
@@ -135,6 +137,7 @@ const LIFECYCLE_UNUSED: StoreArguments = {
   value_text: "annotated tag on main",
   keywords: "release tag annotated main",
   anchors: [],
+  questions: ["How is a release tagged before it is announced?"],
 };
 const LIFECYCLE_RECEIPTED: StoreArguments = {
   title: "Changelog entries",
@@ -147,6 +150,7 @@ const LIFECYCLE_RECEIPTED: StoreArguments = {
   value_text: "entry under Unreleased",
   keywords: "changelog pull request unreleased",
   anchors: [],
+  questions: ["Where does a pull request record its changelog entry?"],
 };
 const LIFECYCLE_SILENT: StoreArguments = {
   title: "Migration tool only",
@@ -159,6 +163,7 @@ const LIFECYCLE_SILENT: StoreArguments = {
   value_text: "migration tool only",
   keywords: "database migrations tool production",
   anchors: [],
+  questions: ["Can database migrations be run by hand in production?"],
 };
 
 const CHECKPOINT_PROJECT = "checkpoint";
@@ -179,6 +184,7 @@ const CHECKPOINT_LESSON: StoreArguments = {
   value_text: "local container",
   keywords: "migrations shared database local container",
   anchors: [],
+  questions: ["Which database may migrations be run against?"],
 };
 
 type ContextInvocation = HookInvocation & { readonly event: ContextEventName };
@@ -403,6 +409,7 @@ async function storeRedactionSample(
       value_text: "",
       keywords: "",
       anchors: [],
+      questions: [`What does the credential handling note ${sample.name} cover?`],
     });
     return { sample, outcome, readBack: await writer.get(cwd, outcome.id) };
   } finally {

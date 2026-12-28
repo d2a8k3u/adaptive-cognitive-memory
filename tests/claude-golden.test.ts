@@ -1,14 +1,16 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DB_FILENAME, DEFAULT_DATA_DIR_SEGMENTS } from "../src/cfg";
-import { openDatabase } from "../src/db/database";
+import type { OpenedDb, openDatabase } from "../src/db/database";
 import { embedPassage } from "../src/embeddings";
 import { resolveProjectId } from "../src/ids";
 import { storeNotice, writeMovedMarker } from "../src/storelocation";
 import { testModelCacheDir, testModelEnv } from "../vitest.config";
+import { extractEngine } from "./baseline-engine";
+import { functionsOf } from "./eval/replay/engine";
 import { type ProcessResult, runProcess, seedConfig } from "./fixtures/seed";
 
 const BASELINE_COMMIT = "e573fbf893b9196ff7ba0ee9937b5d6021b4a529";
@@ -20,11 +22,11 @@ const GOLDEN_CACHE = join(
   "golden-baseline",
 );
 const BASELINE_ROOT = join(GOLDEN_CACHE, BASELINE_COMMIT);
-const BASELINE_HOOKS = join(BASELINE_ROOT, "dist", "hooks.js");
+const BASELINE_DIST = join(BASELINE_ROOT, "dist");
+const BASELINE_HOOKS = join(BASELINE_DIST, "hooks.js");
 const CURRENT_HOOKS = join(process.cwd(), "dist", "hooks.js");
 const HOOK_KILL_MS = 25_000;
 const SCENARIO_TIMEOUT_MS = 90_000;
-const ARCHIVE_MAX_BYTES = 64 * 1024 * 1024;
 const MARKER_DIGEST = "golden-digest";
 
 const FEEDBACK_TOOL = "mcp__plugin_adaptive-cognitive-memory_memory__memory_feedback";
@@ -36,6 +38,7 @@ const FAILURE_SESSION = "golden-failure";
 const REPEAT_SESSION = "golden-repeat";
 const STOP_SESSION = "golden-stop";
 const QUIET_SESSION = "golden-quiet";
+const CHECKPOINT_SCENARIO = "Stop open signals";
 const HIT_PROMPT = "how do we deploy blue green here";
 const CAPTURED_COMMAND = "zzgolden build --all";
 const CAPTURED_ERROR = "Exit code 2\nbuild failed";
@@ -254,7 +257,7 @@ const SCENARIOS: readonly Scenario[] = [
     input: failure(REPEAT_SESSION, SERVER_COMMAND, MISSING_MODULE_ERROR, false),
     injects: false,
   },
-  { name: "Stop open signals", input: stop(STOP_SESSION, false), injects: true },
+  { name: CHECKPOINT_SCENARIO, input: stop(STOP_SESSION, false), injects: true },
   { name: "Stop active", input: stop(STOP_SESSION, true), injects: false },
   { name: "Stop none", input: stop(QUIET_SESSION, false), injects: false },
 ];
@@ -270,28 +273,13 @@ const SEED_HISTORY: readonly Record<string, unknown>[] = [
 const SEED_DIR = mkdtempSync(join(tmpdir(), "acm-golden-seed-"));
 const EMPTY_STORE_DIR = mkdtempSync(join(tmpdir(), "acm-golden-empty-"));
 
-function extractBaseline(): void {
-  const probe = spawnSync("git", ["cat-file", "-e", BASELINE_COMMIT], { cwd: process.cwd() });
-  if (probe.error !== undefined) {
-    throw probe.error;
-  }
-  if (probe.status !== 0) {
-    throw new Error(
-      `baseline commit ${BASELINE_COMMIT} is missing from this clone: check out the full history (actions/checkout with fetch-depth: 0)`,
-    );
-  }
-  rmSync(BASELINE_ROOT, { recursive: true, force: true });
-  mkdirSync(BASELINE_ROOT, { recursive: true });
-  const archive = execFileSync(
-    "git",
-    ["archive", BASELINE_COMMIT, "dist", ".claude-plugin", "package.json"],
-    { cwd: process.cwd(), maxBuffer: ARCHIVE_MAX_BYTES },
-  );
-  execFileSync("tar", ["-x", "-C", BASELINE_ROOT], { input: archive });
+function openBaselineStore(dir: string): OpenedDb {
+  const open = functionsOf(BASELINE_DIST)<typeof openDatabase>("db/database.js", "openDatabase");
+  return open(seedConfig(dir, testModelCacheDir));
 }
 
 async function seedStore(): Promise<void> {
-  const opened = openDatabase(seedConfig(SEED_DIR, testModelCacheDir));
+  const opened = openBaselineStore(SEED_DIR);
   try {
     const insert = opened.db.prepare(
       `INSERT INTO memories (id, type, kind, anchors, scope, project_id, title, abstract, content, importance, superseded_by, created_at, updated_at)
@@ -331,7 +319,7 @@ async function seedStore(): Promise<void> {
 }
 
 function settleStore(dir: string): void {
-  const opened = openDatabase(seedConfig(dir, testModelCacheDir));
+  const opened = openBaselineStore(dir);
   try {
     opened.db.pragma("wal_checkpoint(TRUNCATE)");
   } finally {
@@ -399,7 +387,7 @@ function expectBaselineShape(baseline: ProcessResult, scenario: Scenario): void 
 }
 
 beforeAll(async () => {
-  extractBaseline();
+  extractEngine(BASELINE_COMMIT, GOLDEN_CACHE);
   await seedStore();
   const seedEnv = {
     ...engineHome({ name: "seed", input: {}, injects: false }).env,
@@ -416,6 +404,23 @@ beforeAll(async () => {
 afterAll(() => {
   rmSync(GOLDEN_CACHE, { recursive: true, force: true });
 });
+
+interface CheckpointOutput {
+  readonly hookSpecificOutput: { readonly additionalContext: string };
+}
+
+function withCorrectCallRequest(baselineStdout: string): string {
+  const baseline = JSON.parse(baselineStdout) as CheckpointOutput;
+  const { hookSpecificOutput } = baseline;
+  const additionalContext = `${hookSpecificOutput.additionalContext} For a failed command, the lesson is what you expected, what happened, why, and the correct call for next time: put that command in anchors and add recall questions.`;
+  return `${JSON.stringify({ ...baseline, hookSpecificOutput: { ...hookSpecificOutput, additionalContext } })}\n`;
+}
+
+function plannedStdout(baselineStdout: string, scenario: Scenario): string {
+  return scenario.name === CHECKPOINT_SCENARIO
+    ? withCorrectCallRequest(baselineStdout)
+    : baselineStdout;
+}
 
 describe("Claude output after the store move matches the baseline engine (TD-8)", () => {
   it.each(SCENARIOS)(
@@ -438,7 +443,7 @@ describe("Claude output after the store move matches the baseline engine (TD-8)"
       ]);
 
       expectBaselineShape(baseline, scenario);
-      expect(current.stdout).toBe(baseline.stdout);
+      expect(current.stdout).toBe(plannedStdout(baseline.stdout, scenario));
       expect(current.stderr).toBe(baseline.stderr);
       expect(current.code).toBe(baseline.code);
     },
@@ -478,7 +483,7 @@ describe("Claude output before the store move matches the baseline engine, plus 
               baseline.stdout,
               storeNotice({ kind: "legacy", legacyDir }, home.sharedDataDir),
             )
-          : baseline.stdout;
+          : plannedStdout(baseline.stdout, scenario);
       expect(current.stdout).toBe(expectedStdout);
       expect(current.stderr).toBe(baseline.stderr);
       expect(current.code).toBe(baseline.code);

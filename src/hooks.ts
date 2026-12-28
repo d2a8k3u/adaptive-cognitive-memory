@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { readAutoMemory } from "./automemory";
 import { ticketId } from "./branch";
+import { callDigests } from "./breadth";
 import { FAILURE_GATE, PROMPT_GATE, PROMPT_MIN_WORDS, TOOL_GATE } from "./calibration";
 import { checkpoint, signalDetail } from "./capture";
 import { type Config, loadConfig } from "./cfg";
@@ -10,7 +11,8 @@ import type { Db, OpenedDb } from "./db/database";
 import { pruneRecallEvents, type RecallEventName, recordRecallEvent } from "./db/events";
 import { claimFailureRecall, pruneFailureRecalls } from "./db/failures";
 import {
-  contextInjectedIds,
+  idsShownForFailure,
+  idsShownSinceStart,
   recentInjectionEventTimes,
   recordInjections,
   recordReceipt,
@@ -28,6 +30,7 @@ import {
 import { recordVerdicts } from "./db/verdicts";
 import { failureLookup, failureSignature } from "./failure";
 import {
+  matchedAnchors,
   type RecalledMemory,
   selectPromptMemories,
   selectToolMemories,
@@ -46,12 +49,18 @@ import {
   resolveProjectId,
 } from "./ids";
 import { type Injection, renderInjection } from "./inject";
-import { commandHead, type ToolLookup, type ToolTarget, targetLookup } from "./keys";
+import {
+  commandHead,
+  failedCommandAnchors,
+  type ToolLookup,
+  type ToolTarget,
+  targetLookup,
+} from "./keys";
 import { parseFeedbackVerdicts } from "./lifecycle";
 import { sessionNotice, storageOutage } from "./outage";
 import { admitPrompt } from "./prompt";
 import { daysBefore, RECALL_EVENTS_KEPT, SESSION_HISTORY_RETENTION_DAYS } from "./retention";
-import type { DegradedFlags } from "./search";
+import type { DegradedFlags, ToolRequest } from "./search";
 import {
   routesLessons,
   routingLine,
@@ -114,6 +123,15 @@ interface Selection {
   readonly rows: readonly RecalledMemory[];
   readonly budgetTokens: number;
   readonly degraded?: DegradedFlags;
+  readonly anchors?: ReadonlyMap<string, string>;
+  readonly anchorDigests?: readonly string[];
+}
+
+interface RecallOutcome {
+  readonly event: RecallEventName;
+  readonly injectedIds: readonly string[];
+  readonly anchors?: ReadonlyMap<string, string>;
+  readonly anchorDigests?: readonly string[];
 }
 
 interface StartLocation {
@@ -126,6 +144,7 @@ interface CommandFailure {
   readonly head: string;
   readonly projectId: string;
   readonly error: string | undefined;
+  readonly anchors: readonly string[];
 }
 
 function projectDirectory(
@@ -177,21 +196,20 @@ async function withDatabase(
 }
 
 function alreadyInjected(opened: OpenedDb, scope: HookScope): ReadonlySet<string> {
-  return scope.sessionId === undefined ? new Set() : contextInjectedIds(opened.db, scope.sessionId);
+  return scope.sessionId === undefined
+    ? new Set()
+    : idsShownSinceStart(opened.db, { sessionId: scope.sessionId, now: scope.now });
 }
 
-function recordRecall(
-  opened: OpenedDb,
-  scope: HookScope,
-  event: RecallEventName,
-  injectedIds: readonly string[],
-): void {
+function recordRecall(opened: OpenedDb, scope: HookScope, recall: RecallOutcome): void {
+  const { event, injectedIds, anchors, anchorDigests } = recall;
   if (scope.sessionId !== undefined) {
     recordInjections(opened, {
       sessionId: scope.sessionId,
       event,
       at: scope.now,
       memoryIds: injectedIds,
+      anchors,
     });
   }
   recordRecallEvent(opened.db, {
@@ -199,6 +217,7 @@ function recordRecall(
     event,
     at: scope.now,
     injected: injectedIds.length,
+    anchorDigests,
   });
 }
 
@@ -209,12 +228,22 @@ function injectAndRecord(opened: OpenedDb, scope: HookScope, selection: Selectio
     scope.profile.doctorInstruction,
     selection.degraded,
   );
-  recordRecall(opened, scope, selection.event, injection.injectedIds);
+  recordRecall(opened, scope, {
+    event: selection.event,
+    injectedIds: injection.injectedIds,
+    anchors: selection.anchors,
+    anchorDigests: selection.anchorDigests,
+  });
   return injection.text;
 }
 
-function recordAbstention(opened: OpenedDb, scope: HookScope, event: RecallEventName): string {
-  recordRecall(opened, scope, event, []);
+function recordAbstention(
+  opened: OpenedDb,
+  scope: HookScope,
+  event: RecallEventName,
+  anchorDigests?: readonly string[],
+): string {
+  recordRecall(opened, scope, { event, injectedIds: [], anchorDigests });
   return "";
 }
 
@@ -449,18 +478,17 @@ function promptText(scope: HookScope, prompt: string): Promise<string> {
 async function gatedToolRows(
   opened: OpenedDb,
   scope: HookScope,
-  projectId: string,
-  lookup: ToolLookup,
+  moment: Pick<ToolRequest, "event" | "projectId" | "lookup">,
   gate: ToolGate,
+  alreadyShown: ReadonlySet<string>,
 ): Promise<ToolCandidate[]> {
   const { toolCandidates } = await import("./search.js");
   const candidates = toolCandidates(opened.db, {
-    projectId,
-    lookup,
+    ...moment,
     keywordSignal: gate.keywordSignal,
     now: scope.now,
   });
-  return selectToolMemories(candidates, gate, alreadyInjected(opened, scope));
+  return selectToolMemories(candidates, gate, alreadyShown);
 }
 
 async function toolRecall(
@@ -470,12 +498,21 @@ async function toolRecall(
   lookup: ToolLookup | undefined,
 ): Promise<string> {
   if (lookup === undefined) {
-    return recordAbstention(opened, scope, "PreToolUse");
+    return recordAbstention(opened, scope, "PreToolUse", []);
   }
+  const rows = await gatedToolRows(
+    opened,
+    scope,
+    { event: "PreToolUse", projectId, lookup },
+    TOOL_GATE,
+    alreadyInjected(opened, scope),
+  );
   return injectAndRecord(opened, scope, {
     event: "PreToolUse",
-    rows: await gatedToolRows(opened, scope, projectId, lookup, TOOL_GATE),
+    rows,
     budgetTokens: scope.config.pretoolBudgetTokens,
+    anchors: matchedAnchors(rows),
+    anchorDigests: callDigests(lookup.anchors),
   });
 }
 
@@ -586,6 +623,7 @@ function claimAndRecord(
   scope: HookScope,
   failure: CommandFailure,
   injection: Injection,
+  anchors: ReadonlyMap<string, string>,
 ): string {
   return opened.db
     .transaction(() => {
@@ -594,7 +632,8 @@ function claimAndRecord(
         head: failure.head,
         at: scope.now,
       });
-      recordRecall(opened, scope, "PostToolUseFailure", claimed ? injection.injectedIds : []);
+      const injectedIds = claimed ? injection.injectedIds : [];
+      recordRecall(opened, scope, { event: "PostToolUseFailure", injectedIds, anchors });
       return claimed ? injection.text : "";
     })
     .immediate();
@@ -606,11 +645,19 @@ async function failureRecall(
   failure: CommandFailure,
 ): Promise<string> {
   const lookup =
-    failure.error === undefined ? undefined : failureLookup(failureSignature(failure.error));
+    failure.error === undefined
+      ? undefined
+      : failureLookup(failureSignature(failure.error), failure.anchors);
   if (lookup === undefined) {
     return recordAbstention(opened, scope, "PostToolUseFailure");
   }
-  const rows = await gatedToolRows(opened, scope, failure.projectId, lookup, FAILURE_GATE);
+  const rows = await gatedToolRows(
+    opened,
+    scope,
+    { event: "PostToolUseFailure", projectId: failure.projectId, lookup },
+    FAILURE_GATE,
+    idsShownForFailure(opened.db, { sessionId: failure.sessionId, now: scope.now }),
+  );
   const injection = renderInjection(
     rows,
     scope.config.pretoolBudgetTokens,
@@ -619,7 +666,7 @@ async function failureRecall(
   if (injection.injectedIds.length === 0) {
     return recordAbstention(opened, scope, "PostToolUseFailure");
   }
-  return claimAndRecord(opened, scope, failure, injection);
+  return claimAndRecord(opened, scope, failure, injection, matchedAnchors(rows));
 }
 
 function failedToolText(scope: HookScope, action: CommandFailedAction): Promise<string> {
@@ -633,6 +680,7 @@ function failedToolText(scope: HookScope, action: CommandFailedAction): Promise<
     head,
     projectId: recallLocation(scope, scope.eventCwd).projectId,
     error: action.error,
+    anchors: failedCommandAnchors(action.toolInput),
   };
   return withDatabase(scope.config, async (opened) => {
     recordCommandFailure(opened.db, { sessionId, head, at: scope.now });

@@ -1,11 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.FRESH_COUNTERS = exports.DEMOTION_MIN_VERDICT_SESSIONS = exports.FEEDBACK_IDS_MAX_ITEMS = exports.FEEDBACK_VERDICTS = void 0;
+exports.FRESH_COUNTERS = exports.TRIGGER_MUTE_MAX_USED_SHARE = exports.TRIGGER_MUTE_MIN_JUDGED_SESSIONS = exports.DEMOTION_MIN_VERDICT_SESSIONS = exports.FEEDBACK_IDS_MAX_ITEMS = exports.FEEDBACK_VERDICTS = void 0;
 exports.parseFeedbackVerdicts = parseFeedbackVerdicts;
 exports.reactivation = reactivation;
 exports.feedbackTransition = feedbackTransition;
 exports.feedbackRejection = feedbackRejection;
 exports.trialEvidenceTransition = trialEvidenceTransition;
+exports.triggerIsNoise = triggerIsNoise;
 exports.derivedImportance = derivedImportance;
 const ids_1 = require("./ids");
 const session_1 = require("./session");
@@ -118,6 +119,12 @@ function trialEvidenceTransition(evidence) {
         reason: "unused_after_verdicts",
         evidence: `used in ${usedSessions} of ${verdictSessions} sessions with a verdict`,
     };
+}
+exports.TRIGGER_MUTE_MIN_JUDGED_SESSIONS = 10;
+exports.TRIGGER_MUTE_MAX_USED_SHARE = 0.1;
+function triggerIsNoise({ judgedSessions, usedSessions }) {
+    return (judgedSessions >= exports.TRIGGER_MUTE_MIN_JUDGED_SESSIONS &&
+        usedSessions / judgedSessions <= exports.TRIGGER_MUTE_MAX_USED_SHARE);
 }
 exports.FRESH_COUNTERS = {
     usedCount: 0,

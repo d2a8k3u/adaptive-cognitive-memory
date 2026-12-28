@@ -26,6 +26,7 @@ import {
   schemaV5Ddl,
   schemaV6Ddl,
   schemaV7Ddl,
+  schemaV9Ddl,
   vecTableDdl,
 } from "../src/db/schema";
 import { PLUGIN_VERSION } from "../src/version";
@@ -914,6 +915,129 @@ describe("schema v9 migration", () => {
       ).toEqual([
         { memory_id: "mem-silence-demoted", to_state: "active", reason: "silence_not_evidence" },
       ]);
+    } finally {
+      opened.db.close();
+    }
+  });
+});
+
+describe("schema v10 migration", () => {
+  const WRITTEN_AT = "2026-12-20T08:00:00.000Z";
+  const NEW_COLUMN_OF_TABLE = {
+    memories: "triggers_restarted_at",
+    verdicts: undefined,
+    injections: "anchor",
+    recall_events: "anchor_digests",
+  } as const;
+  const CHANGED_TABLES = Object.keys(NEW_COLUMN_OF_TABLE) as (keyof typeof NEW_COLUMN_OF_TABLE)[];
+
+  type TableRows = Record<string, Record<string, unknown>[]>;
+
+  function rowsOf(db: Db): TableRows {
+    return Object.fromEntries(
+      CHANGED_TABLES.map((table) => [
+        table,
+        db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Record<string, unknown>[],
+      ]),
+    );
+  }
+
+  function withEmptyNewColumns(rows: TableRows): TableRows {
+    return Object.fromEntries(
+      CHANGED_TABLES.map((table) => {
+        const added = NEW_COLUMN_OF_TABLE[table];
+        const empty = added === undefined ? {} : { [added]: null };
+        return [table, (rows[table] ?? []).map((row) => ({ ...row, ...empty }))];
+      }),
+    );
+  }
+
+  function createV9Database(dbPath: string): TableRows {
+    const raw = new Database(dbPath);
+    try {
+      for (const statement of [
+        ...baselineDdl,
+        ...schemaV2Ddl,
+        ...schemaV3Ddl,
+        ...schemaV4Ddl,
+        ...schemaV5Ddl,
+        ...schemaV6Ddl,
+        ...schemaV7Ddl,
+        ...schemaV9Ddl,
+      ]) {
+        raw.exec(statement);
+      }
+      raw.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '9')").run();
+      insertMemory(raw, memoryRow({ id: "mem-first" }));
+      insertMemory(raw, memoryRow({ id: "mem-second", title: "second title" }));
+      raw
+        .prepare("UPDATE memories SET anchors = '[\"git push\"]', trial_started_at = ?")
+        .run(WRITTEN_AT);
+      raw
+        .prepare(
+          `INSERT INTO verdicts (session_id, memory_id, verdict, at) VALUES
+             ('session-a', 'mem-first', 'used', @at), ('session-b', 'mem-first', 'wrong', @at)`,
+        )
+        .run({ at: WRITTEN_AT });
+      raw
+        .prepare(
+          `INSERT INTO injections (session_id, memory_id, event, at) VALUES
+             ('session-a', 'mem-first', 'PreToolUse', @at),
+             ('session-a', 'mem-second', 'SessionStart', @at)`,
+        )
+        .run({ at: WRITTEN_AT });
+      raw
+        .prepare(
+          `INSERT INTO recall_events (session_id, event, at, injected) VALUES
+             ('session-a', 'PreToolUse', @at, 1), (NULL, 'PostToolUseFailure', @at, 0)`,
+        )
+        .run({ at: WRITTEN_AT });
+      return rowsOf(raw);
+    } finally {
+      raw.close();
+    }
+  }
+
+  it("keeps every row of a v9 store and adds empty trigger columns", () => {
+    const config = tempConfig();
+    const before = createV9Database(config.dbPath);
+
+    const opened = openDatabase(config);
+    try {
+      expect(metaValue(opened.db, "schema_version")).toBe(String(SCHEMA_VERSION));
+      expect(rowsOf(opened.db)).toEqual(withEmptyNewColumns(before));
+      expect(opened.db.prepare("SELECT * FROM muted_anchors").all()).toEqual([]);
+    } finally {
+      opened.db.close();
+    }
+  });
+
+  it("has the verdict index by memory and session", () => {
+    const opened = openDatabase(tempConfig());
+    try {
+      expect(
+        opened.db
+          .prepare("SELECT name FROM pragma_index_info('verdicts_memory_session') ORDER BY seqno")
+          .pluck()
+          .all(),
+      ).toEqual(["memory_id", "session_id", "at"]);
+    } finally {
+      opened.db.close();
+    }
+  });
+
+  it("mutes only tool calls and failures", () => {
+    const opened = openDatabase(tempConfig());
+    try {
+      insertMemory(opened.db, memoryRow({ id: "mem-muted" }));
+      const mute = opened.db.prepare(
+        `INSERT INTO muted_anchors
+           (memory_id, event, anchor, muted_at, judged_sessions, used_sessions)
+         VALUES ('mem-muted', ?, 'git push', ?, 5, 0)`,
+      );
+      mute.run("PreToolUse", WRITTEN_AT);
+      mute.run("PostToolUseFailure", WRITTEN_AT);
+      expect(() => mute.run("SessionStart", WRITTEN_AT)).toThrow(/CHECK constraint failed/);
     } finally {
       opened.db.close();
     }

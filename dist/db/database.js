@@ -39,6 +39,7 @@ const migrationSteps = [
     { version: 7, apply: (db) => execAll(db, schema_1.schemaV7Ddl) },
     { version: 8, apply: (db) => reactivateUnusedDemotions(db, PINNED_EXEMPTION, nowIso()) },
     { version: 9, apply: migrateToV9 },
+    { version: 10, apply: (db) => execAll(db, schema_1.schemaV10Ddl) },
 ];
 const PINNED_EXEMPTION = {
     kinds: session_1.PINNED_KINDS,

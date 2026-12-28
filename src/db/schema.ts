@@ -9,9 +9,9 @@ import {
   TITLE_MAX_CHARS,
 } from "../cfg";
 import { FEEDBACK_VERDICTS } from "../lifecycle";
-import { RECALL_EVENT_NAMES } from "./events";
+import { RECALL_EVENT_NAMES, TRIGGER_EVENTS } from "./events";
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export class SchemaTooNewError extends Error {}
 
@@ -229,6 +229,24 @@ export const schemaV9Ddl: readonly string[] = [
   )`,
   "CREATE INDEX verdicts_memory_at ON verdicts (memory_id, at)",
   "ALTER TABLE memories ADD COLUMN trial_started_at TEXT",
+];
+
+const TRIGGER_EVENT_CHECK_LIST = TRIGGER_EVENTS.map((event) => `'${event}'`).join(", ");
+
+export const schemaV10Ddl: readonly string[] = [
+  "ALTER TABLE injections ADD COLUMN anchor TEXT",
+  "ALTER TABLE recall_events ADD COLUMN anchor_digests TEXT",
+  "ALTER TABLE memories ADD COLUMN triggers_restarted_at TEXT",
+  `CREATE TABLE muted_anchors (
+    memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+    event TEXT NOT NULL CHECK (event IN (${TRIGGER_EVENT_CHECK_LIST})),
+    anchor TEXT NOT NULL,
+    muted_at TEXT NOT NULL,
+    judged_sessions INTEGER NOT NULL,
+    used_sessions INTEGER NOT NULL,
+    PRIMARY KEY (memory_id, event, anchor)
+  )`,
+  "CREATE INDEX verdicts_memory_session ON verdicts (memory_id, session_id, at)",
 ];
 
 export const questionsVecTableDdl = `CREATE VIRTUAL TABLE questions_vec USING vec0(

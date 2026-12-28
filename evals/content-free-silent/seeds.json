@@ -9,7 +9,8 @@
       "conflict_key": "deploy.window",
       "cardinality": "single",
       "value_text": "Tuesdays and Thursdays",
-      "keywords": "deploy release schedule"
+      "keywords": "deploy release schedule",
+      "questions": ["On which weekdays may production be deployed?"]
     }
   },
   {
@@ -22,7 +23,8 @@
       "conflict_key": "code.amount_storage",
       "cardinality": "single",
       "value_text": "integer minor units",
-      "keywords": "billing money amount cents"
+      "keywords": "billing money amount cents",
+      "questions": ["Which numeric representation do stored billing amounts use?"]
     }
   }
 ]

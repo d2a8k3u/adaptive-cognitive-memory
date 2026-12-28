@@ -7,23 +7,30 @@ import {
   ANCHORS_MAX_ITEMS,
   type AuthoringProblem,
   anchorsProblem,
+  broadAnchorFaults,
   CONFLICT_KEY_MAX_CHARS,
   CONFLICT_KEY_NAMESPACES,
   conflictKeyProblem,
   KEYWORDS_MAX_CHARS,
   keywordsProblem,
+  QUESTION_MAX_CHARS,
+  QUESTIONS_MAX_ITEMS,
+  questionsProblem,
   VALUE_TEXT_MAX_CHARS,
   valueTextProblem,
 } from "../src/authoring";
 import { ticketId } from "../src/branch";
 import { ABSTRACT_MAX_CHARS, CONTENT_MAX_CHARS, TITLE_MAX_CHARS } from "../src/cfg";
 import { LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX, LIST_PAGE_MAX_CHARS } from "../src/db/listing";
+import { SCHEMA_VERSION } from "../src/db/schema";
 import { MAX_HEAD_WORDS } from "../src/keys";
+import { TRIGGER_MUTE_MAX_USED_SHARE, TRIGGER_MUTE_MIN_JUDGED_SESSIONS } from "../src/lifecycle";
 import { TICKET_ROWS_MAX } from "../src/search";
 import { snippetLine } from "../src/statusline";
 import { hostToolName, MEMORY_SERVER_KEY } from "../src/toolnames";
 import { TOOL_DEFINITIONS, type ToolDefinition } from "../src/tools";
 import { PLUGIN_VERSION } from "../src/version";
+import type { Repair, RepairDecision } from "./eval/replay/repairs";
 
 const DIST_DIR = join(process.cwd(), "dist");
 const HOOK_ENTRY = join(DIST_DIR, "hooks.js");
@@ -276,27 +283,40 @@ describe("recall docs", () => {
     );
   });
 
-  it("recall doc error recall section names the trigger, the anchor-only match, the once-per-head rule, the budget, redaction and an error code", () => {
+  it("recall doc error recall section names the trigger, the anchor match on a term or the command, the once-per-command rule, the budget, redaction and an error code", () => {
     const section = markdownSection(recall, "## Recall on a failed Bash command").join("\n");
 
     expect(section).toContain("`PostToolUseFailure`");
-    expect(section).toContain("only when one of its anchors equals a term");
+    expect(section).toContain("only when one of its anchors equals a term or the command");
     expect(section).toContain("its conflict key and keywords are not matched");
-    expect(section).toContain("once per session and command head");
+    expect(section).toContain("once per session and command");
+    expect(section).toContain("The first word of a longer command alone never recalls it");
     expect(section).toContain("`pretool_budget_tokens`");
     expect(section).toContain("redacted");
     expect(section).toContain("`SQLITE_BUSY`");
-    expect(section).toContain("command head alone never");
   });
 
-  it("skill says to anchor an error lesson on its stable tokens, that only anchors match on an error and that a command head alone never recalls it", () => {
+  it("skill says to anchor an error lesson on its stable tokens or its command and that the first word of a longer command alone never recalls it", () => {
     const skill = readFileSync(join(process.cwd(), "skills", "memory", "SKILL.md"), "utf8");
 
     expect(skill).toContain(
       "A lesson about an error: put its stable tokens — the code, class name or module name (`SQLITE_BUSY`, `ModuleNotFoundError`, `express`) — into `anchors`",
     );
-    expect(skill).toContain("only through an anchor equal to a token of its error");
-    expect(skill).toContain("a command head alone never recalls it");
+    expect(skill).toContain(
+      "A failing Bash command recalls it through an anchor equal to a token of its error, or to the command (whole, or its first two words), once per session and command; keywords are not matched there, and the first word of a longer command alone never recalls it.",
+    );
+  });
+
+  it("skill says to save the correct call after a failed command, anchored on that command", () => {
+    const skill = readFileSync(join(process.cwd(), "skills", "memory", "SKILL.md"), "utf8");
+
+    expect(skill).toContain(
+      "| A command failed and you found the call that works | What you expected, what happened, why, and the correct call for next time. Anchor it on that command. |",
+    );
+    expect(skill).toContain(
+      "for a failed command store what you expected, what happened, why and the correct call for next time, or say there is none, then finish.",
+    );
+    expect(skill).toContain("Not the fix itself.");
   });
 
   it("recall doc branch-aware section names the ticket row cap from its owner, the exact match and the unchanged no-ticket start", () => {
@@ -308,6 +328,25 @@ describe("recall docs", () => {
     expect(section).toContain(
       "put the ticket id, upper-case as it appears in the branch, into both `keywords` and `anchors`",
     );
+  });
+
+  it("recall doc muted triggers section names both mute limits from their owner, the way back and where to see it", () => {
+    const section = markdownSection(recall, "## Muted triggers").join("\n");
+
+    expect(section).toContain(`at least ${TRIGGER_MUTE_MIN_JUDGED_SESSIONS} sessions`);
+    expect(section).toContain(`at most ${TRIGGER_MUTE_MAX_USED_SHARE * 100}%`);
+    expect(section).toContain("`used`");
+    expect(section).toContain("`memory_status`");
+  });
+
+  it("storage doc says to update every host together and to take a copy before the schema change", () => {
+    const section = markdownSection(docText("storage.md"), "## Update every host together").join(
+      "\n",
+    );
+
+    expect(section).toContain(`schema ${SCHEMA_VERSION}`);
+    expect(section).toContain("every host");
+    expect(section).toContain(`sqlite3 "<store>" ".backup '<copy>'"`);
   });
 });
 
@@ -329,6 +368,7 @@ type FixtureMemoryFields = Readonly<Record<string, unknown>>;
 
 interface FixtureMemorySource {
   readonly file: string;
+  readonly questionsRequired: boolean;
   readonly memories: readonly FixtureMemoryFields[];
 }
 
@@ -345,36 +385,50 @@ function fixtureMemorySources(): FixtureMemorySource[] {
     .map((name) => join("evals", name, "seeds.json"))
     .filter((path) => existsSync(join(process.cwd(), path)));
   return [
-    { file: evalFixture("corpus.json"), memories: corpus.memories },
+    { file: evalFixture("corpus.json"), questionsRequired: false, memories: corpus.memories },
     {
       file: evalFixture("supersession.json"),
+      questionsRequired: true,
       memories: supersession.flatMap((item) => [item.old, item.new]),
     },
     {
       file: evalFixture("contradictions.json"),
+      questionsRequired: true,
       memories: contradictions.flatMap((item) => [item.a.memory, item.b.memory]),
     },
     ...seedFiles.map((file) => ({
       file,
+      questionsRequired: true,
       memories: readJson<{ memory: FixtureMemoryFields }[]>(file).map((seed) => seed.memory),
     })),
   ];
 }
 
-function storedAuthoringProblems(memory: FixtureMemoryFields): AuthoringProblem[] {
+function missingQuestionProblem(questions: unknown): AuthoringProblem | undefined {
+  return Array.isArray(questions) && questions.length > 0
+    ? undefined
+    : { field: "questions", message: "questions: a stored memory needs at least one" };
+}
+
+function storedAuthoringProblems(
+  memory: FixtureMemoryFields,
+  questionsRequired: boolean,
+): AuthoringProblem[] {
   return [
     conflictKeyProblem(memory.conflict_key),
     valueTextProblem(memory.value_text ?? ""),
     keywordsProblem(memory.keywords ?? ""),
     anchorsProblem(memory.anchors ?? []),
+    questionsProblem(memory.questions ?? []),
+    questionsRequired ? missingQuestionProblem(memory.questions) : undefined,
   ].filter((problem) => problem !== undefined);
 }
 
 describe("authoring standard", () => {
   it("every fixture memory the eval and the real-session suite store passes the authoring checks", () => {
-    const offenders = fixtureMemorySources().flatMap(({ file, memories }) =>
+    const offenders = fixtureMemorySources().flatMap(({ file, questionsRequired, memories }) =>
       memories.flatMap((memory, index) =>
-        storedAuthoringProblems(memory).map(
+        storedAuthoringProblems(memory, questionsRequired).map(
           (problem) => `${file} ${String(memory.id ?? index)}: ${problem.message}`,
         ),
       ),
@@ -465,13 +519,46 @@ const FIELD_ROW_LIMITS: readonly { readonly field: string; readonly limit: strin
   { field: "keywords", limit: `${KEYWORDS_MAX_CHARS} characters` },
   { field: "anchors", limit: `${ANCHORS_MAX_ITEMS} anchors` },
   { field: "anchors", limit: `${ANCHOR_MAX_CHARS} characters` },
+  { field: "questions", limit: `${QUESTION_MAX_CHARS} characters` },
 ];
 
 function fieldRow(reference: string, field: string): string {
   return reference.split("\n").find((line) => line.startsWith(`| ${field} |`)) ?? "";
 }
 
+const BREADTH_PROBE_ANCHOR = "pytest";
+const BREADTH_PROBE_MAX_CALLS = 100_000;
+
+function breadthLimits(): { readonly percent: string; readonly minCalls: string } {
+  for (let calls = 1; calls <= BREADTH_PROBE_MAX_CALLS; calls += 1) {
+    const [fault] = broadAnchorFaults([BREADTH_PROBE_ANCHOR], {
+      calls,
+      matches: new Map([[BREADTH_PROBE_ANCHOR, calls]]),
+    });
+    const percent = /the limit is (\d+)/.exec(fault ?? "")?.[1];
+    if (percent !== undefined) {
+      return { percent, minCalls: calls.toLocaleString("en-US") };
+    }
+  }
+  throw new Error("an anchor that matches every call is never refused");
+}
+
 describe("authoring standard docs", () => {
+  it("the reference names the anchor breadth limit from its owner", () => {
+    expect(authoringReference()).toContain(
+      `more than ${breadthLimits().percent} of 100 recent tool calls`,
+    );
+  });
+
+  it("the tools doc names the anchor breadth limits from their owner and the muted_triggers field", () => {
+    const { percent, minCalls } = breadthLimits();
+    const store = docLine("tools.md", "| `memory_store` |");
+
+    expect(store).toContain(`more than ${percent} of 100 recent tool calls`);
+    expect(store).toContain(`fewer than ${minCalls} recorded tool calls`);
+    expect(docLine("tools.md", "| `memory_status` |")).toContain("`muted_triggers`");
+  });
+
   it("the reference names every limit from its owner in its field's row and every conflict key namespace", () => {
     const reference = authoringReference();
 
@@ -541,6 +628,9 @@ describe("authoring standard docs", () => {
       `\`namespace.topic\` with namespace one of ${CONFLICT_KEY_NAMESPACES.map((namespace) => `\`${namespace}\``).join(", ")}`,
     );
     expect(row).toContain(`a command head of at most ${MAX_HEAD_WORDS} words`);
+    expect(row.split("optional:")[0]).toContain(
+      `\`questions\` (1–${QUESTIONS_MAX_ITEMS} × ≤${QUESTION_MAX_CHARS}`,
+    );
   });
 
   it("the docs state the authoring rejections and that import applies the same key rules", () => {
@@ -616,6 +706,78 @@ describe.each(MAINTENANCE_SKILLS)("$skill skill", ({ skill, confirmation, crossP
     expect(text).toContain(AUTHORING_REFERENCE_PATH);
     expect(linked !== undefined && existsSync(join(skillDir(skill), linked))).toBe(true);
     expect(RENDERED_LIMITS.filter((limit) => text.includes(limit))).toEqual([]);
+  });
+});
+
+function numberedStep(text: string, step: number): string {
+  return text.split("\n").find((line) => line.startsWith(`${step}. `)) ?? "";
+}
+
+describe("skills that repair stored memories", () => {
+  it("memory-curate repairs a cut abstract", () => {
+    const recallKeys = numberedStep(skillText("memory-curate"), 6);
+
+    expect(recallKeys).toContain(
+      "An `abstract` in `memory_list` that stops mid-sentence is cut: read the memory with `memory_get`, propose one full sentence from its `content` alone in the form of the authoring standard, and pass it as `abstract` to `memory_update`, with missing `questions` in the same call.",
+    );
+    expect(recallKeys).toContain(
+      "An edit of title, abstract, content or anchors brings back the muted triggers of that memory, so narrow a noisy anchor in the same call, following the `memory-anchor` skill.",
+    );
+  });
+
+  it("memory-anchor narrows anchors that fire too often", () => {
+    const text = skillText("memory-anchor");
+    const section = text.split("\n## Narrow anchors that fire too often\n")[1] ?? "";
+
+    expect(frontmatter(text).replace(/\s+/g, " ")).toContain(
+      "or narrow anchors that fire too often, when memory_status lists muted triggers",
+    );
+    expect(numberedStep(section, 1)).toContain(
+      "`muted_triggers` in `memory_status` names the memory, the event, the anchor and its judged and used sessions. It shows the newest ones only, so call it again after each batch.",
+    );
+    expect(numberedStep(section, 2)).toContain(
+      "Read the memory with `memory_get` and replace only that anchor with a longer command head, a path, a directory or a file name. Keep the other anchors.",
+    );
+    expect(numberedStep(section, 2)).toContain(
+      "An edit of title, abstract, content or anchors brings back all muted triggers of that memory, so narrow all of them in the same `memory_update` call.",
+    );
+    expect(numberedStep(section, 3)).toContain(
+      "`memory_update` replaces the whole list and refuses it while one anchor matches too many calls. Narrow or drop the anchor it names in the same call.",
+    );
+    expect(numberedStep(section, 4)).toContain(
+      "When nothing narrower fits, leave the memory as it is and say why.",
+    );
+  });
+});
+
+const REPAIR_FIELDS: Readonly<Record<keyof Repair, true>> = {
+  id: true,
+  batch: true,
+  basis: true,
+  decision: true,
+  reason: true,
+  written: true,
+  abstract: true,
+  anchors: true,
+  questions: true,
+};
+const REPAIR_DECISIONS: Readonly<Record<RepairDecision, true>> = {
+  open: true,
+  approved: true,
+  rejected: true,
+  left: true,
+};
+
+describe("replay docs", () => {
+  it("the evaluation docs show how to preview a repair", () => {
+    const evaluation = docText("evaluation.md");
+    const section = evaluation.split("\n### Preview a repair\n")[1]?.split("\n### ")[0] ?? "";
+    const named = [...Object.keys(REPAIR_FIELDS), ...Object.keys(REPAIR_DECISIONS)];
+
+    expect(section).toContain("REPLAY_REPAIRS=");
+    expect(named.filter((name) => !section.includes(`\`${name}\``))).toEqual([]);
+    expect(evaluation).toContain("The noisiest memories, old and new");
+    expect(evaluation).toContain("Anchors of the noisiest memories, old build");
   });
 });
 

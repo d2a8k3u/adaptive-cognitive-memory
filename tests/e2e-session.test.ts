@@ -23,6 +23,7 @@ const STORED_FACT = {
   cardinality: "single",
   value_text: "pnpm",
   scope: "user",
+  questions: ["Which tool installs dependencies in fresh TypeScript work?"],
 };
 
 const COMMON_ENGLISH_WORDS = new Set([
@@ -187,6 +188,7 @@ describe("two-session e2e (AC-28, AC-8)", () => {
           cardinality: "single",
           value_text: "platform team",
           scope: "project",
+          questions: ["Who is allowed to edit the release checklist?"],
         },
       });
       storedId = (JSON.parse(toolText(stored)) as { id: string }).id;

@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DB_FILENAME, loadConfig } from "../src/cfg";
 import { type Db, openDatabase } from "../src/db/database";
+import { recordRecallEvent } from "../src/db/events";
+import { idsShownForFailure } from "../src/db/injections";
 import { resolveProjectId } from "../src/ids";
 import { estimateTokens } from "../src/inject";
 import { testModelEnv } from "../vitest.config";
@@ -21,6 +23,8 @@ const SMALLEST_BUDGET_TOKENS = 100;
 const CONCURRENT_FAILURES = 8;
 const MISSING_MODULE_ERROR = "Exit code 1\nError: Cannot find module 'express'";
 const MISSING_MODULE_ROW = "01J8GZSQFAIL0000000EXPRESS";
+const COMMAND_ROW = "01J8GZSQFAIL0000000COMMAND";
+const ERROR_MARKER = "ZQMARK7731";
 const CONCURRENT_CODES = [
   "ENOENT",
   "EACCES",
@@ -47,6 +51,13 @@ interface FailureEvent {
   readonly error?: unknown;
   readonly isInterrupt?: boolean;
   readonly cwd?: string;
+}
+
+interface ShownLine {
+  readonly sessionId: string;
+  readonly memoryId: string;
+  readonly event: string;
+  readonly at: string;
 }
 
 interface RecallEventRow {
@@ -141,6 +152,33 @@ function success(
   });
 }
 
+function toolCall(
+  env: NodeJS.ProcessEnv,
+  sessionId: string,
+  command: string,
+): Promise<ProcessResult> {
+  return hook(env, {
+    hook_event_name: "PreToolUse",
+    session_id: sessionId,
+    tool_name: "Bash",
+    tool_input: { command },
+    tool_use_id: "toolu_call",
+  });
+}
+
+function insertInjection(db: Db, line: ShownLine): void {
+  db.prepare("INSERT INTO injections (session_id, memory_id, event, at) VALUES (?, ?, ?, ?)").run(
+    line.sessionId,
+    line.memoryId,
+    line.event,
+    line.at,
+  );
+}
+
+function claimCount(env: NodeJS.ProcessEnv): unknown {
+  return withDb(env, (db) => db.prepare("SELECT count(*) FROM failure_recalls").pluck().get());
+}
+
 function additionalContext(result: ProcessResult): string {
   const output: unknown = JSON.parse(result.stdout);
   expect(output).toEqual({
@@ -183,6 +221,48 @@ function tableRowCounts(env: NodeJS.ProcessEnv): Record<string, number> {
     );
   });
 }
+
+describe("idsShownForFailure", () => {
+  const sessionId = "store-session";
+
+  it("counts lines of this very call as shown while a parallel call is newer", () => {
+    const env = freshEnv();
+    const callAt = "2026-12-27T10:00:00.000Z";
+    const siblingAt = "2026-12-27T10:00:00.005Z";
+    seedRows(env, [{ id: COMMAND_ROW }]);
+
+    const shown = withDb(env, (db) => {
+      insertInjection(db, { sessionId, memoryId: COMMAND_ROW, event: "PreToolUse", at: callAt });
+      recordRecallEvent(db, { sessionId, event: "PreToolUse", at: callAt, injected: 1 });
+      recordRecallEvent(db, { sessionId, event: "PreToolUse", at: siblingAt, injected: 0 });
+      return idsShownForFailure(db, { sessionId, now: callAt });
+    });
+
+    expect(shown).toEqual(new Set([COMMAND_ROW]));
+  });
+
+  it("forgets failure lines after a new session start", () => {
+    const env = freshEnv();
+    const beforeStart = "01J8GZSQFAIL0000BEFORESTRT";
+    const afterStart = "01J8GZSQFAIL00000AFTERSTRT";
+    const startRow = "01J8GZSQFAIL000000STARTROW";
+    seedRows(env, [{ id: beforeStart }, { id: afterStart }, { id: startRow }]);
+
+    const shown = withDb(env, (db) => {
+      const lines = [
+        { memoryId: beforeStart, event: "PostToolUseFailure", at: "2026-12-27T10:00:00.000Z" },
+        { memoryId: startRow, event: "SessionStart", at: "2026-12-27T10:01:00.000Z" },
+        { memoryId: afterStart, event: "PostToolUseFailure", at: "2026-12-27T10:02:00.000Z" },
+      ];
+      for (const line of lines) {
+        insertInjection(db, { sessionId, ...line });
+      }
+      return idsShownForFailure(db, { sessionId, now: "2026-12-27T10:03:00.000Z" });
+    });
+
+    expect(shown).toEqual(new Set([afterStart]));
+  });
+});
 
 describe("PostToolUseFailure recall", () => {
   it("injects a visible row anchored on a signature term, exit 0", async () => {
@@ -241,22 +321,143 @@ describe("PostToolUseFailure recall", () => {
   });
 
   it.each([
-    { failureText: "a bare assertion", error: "Exit code 1\nassert 1 == 2" },
+    {
+      failureText: "a bare assertion",
+      command: "pytest -q",
+      anchor: "pytest",
+      error: "Exit code 1\nassert 1 == 2",
+    },
     {
       failureText: "an assertion class no row names",
+      command: "pytest -q",
+      anchor: "pytest",
       error: "Exit code 1\nE   AssertionError: assert 1 == 2",
     },
+    {
+      failureText: "an exit code without any text",
+      command: "npm test -- --run",
+      anchor: "npm test",
+      error: "Exit code 1",
+    },
+    {
+      failureText: "an exit code of a command inside a loop",
+      command: "for f in a; do npm test; done",
+      anchor: "npm test",
+      error: "Exit code 1",
+    },
   ])(
-    "never admits a row anchored only on the command head, after $failureText",
-    async ({ error }) => {
+    "shows a row anchored on the failed command, after $failureText",
+    async ({ command, anchor, error }) => {
       const env = freshEnv();
-      seedRows(env, [{ id: "01J8GZSQFAIL00000HEADONLY1", anchors: ["pytest"] }]);
+      seedRows(env, [{ id: COMMAND_ROW, anchors: [anchor] }]);
 
-      expect(await failure(env, { sessionId: "fr3-session", command: "pytest -q", error })).toEqual(
-        ABSTAINED,
-      );
+      const result = await failure(env, { sessionId: "fr6-command", command, error });
+
+      expect(additionalContext(result)).toContain(COMMAND_ROW);
     },
   );
+
+  it("stores the matched error term, or the command when no term matched", async () => {
+    const env = freshEnv();
+    seedRows(env, [
+      { id: MISSING_MODULE_ROW, anchors: ["node server.js", "express"] },
+      { id: COMMAND_ROW, anchors: ["node server.js"] },
+    ]);
+
+    await failure(env, {
+      sessionId: "anchor-session",
+      command: "node server.js",
+      error: MISSING_MODULE_ERROR,
+    });
+
+    expect(
+      withDb(env, (db) =>
+        db.prepare("SELECT memory_id, anchor FROM injections ORDER BY rowid").raw().all(),
+      ),
+    ).toEqual([
+      [MISSING_MODULE_ROW, "express"],
+      [COMMAND_ROW, "node server.js"],
+    ]);
+  });
+
+  it("stays silent when only the first word of the command is an anchor", async () => {
+    const env = freshEnv();
+    seedRows(env, [{ id: COMMAND_ROW, anchors: ["git"] }]);
+
+    expect(
+      await failure(env, {
+        sessionId: "first-word-session",
+        command: "git push origin main",
+        error: "Exit code 1",
+      }),
+    ).toEqual(ABSTAINED);
+  });
+
+  it("shows a line again that a prompt showed", async () => {
+    const env = freshEnv();
+    const sessionId = "after-prompt-session";
+    seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express"] }]);
+    withDb(env, (db) =>
+      insertInjection(db, {
+        sessionId,
+        memoryId: MISSING_MODULE_ROW,
+        event: "UserPromptSubmit",
+        at: new Date().toISOString(),
+      }),
+    );
+
+    const result = await failure(env, {
+      sessionId,
+      command: "node server.js",
+      error: MISSING_MODULE_ERROR,
+    });
+
+    expect(additionalContext(result)).toContain(MISSING_MODULE_ROW);
+  });
+
+  it("shows a line again that an earlier call showed", async () => {
+    const env = freshEnv();
+    const sessionId = "after-call-session";
+    seedRows(env, [{ id: COMMAND_ROW, anchors: ["npm test"] }]);
+
+    const runs = [
+      await toolCall(env, sessionId, "npm test"),
+      await toolCall(env, sessionId, "ls"),
+      await failure(env, { sessionId, command: "npm test", error: "Exit code 1" }),
+    ];
+
+    expect(runs.map((run) => injectedRowIds(run, [COMMAND_ROW]))).toEqual([
+      [COMMAND_ROW],
+      [],
+      [COMMAND_ROW],
+    ]);
+  });
+
+  it("stays silent when the failing call itself showed the line", async () => {
+    const env = freshEnv();
+    const sessionId = "same-call-session";
+    seedRows(env, [{ id: COMMAND_ROW, anchors: ["npm test"] }]);
+
+    const call = await toolCall(env, sessionId, "npm test");
+    const failed = await failure(env, { sessionId, command: "npm test", error: "Exit code 1" });
+
+    expect(injectedRowIds(call, [COMMAND_ROW])).toEqual([COMMAND_ROW]);
+    expect(failed).toEqual(ABSTAINED);
+    expect(claimCount(env)).toBe(0);
+  });
+
+  it("shows a memory once when two commands with it fail", async () => {
+    const env = freshEnv();
+    const sessionId = "two-commands-session";
+    seedRows(env, [{ id: COMMAND_ROW, anchors: ["npm test", "npm run lint"] }]);
+
+    const runs = [
+      await failure(env, { sessionId, command: "npm test", error: "Exit code 1" }),
+      await failure(env, { sessionId, command: "npm run lint", error: "Exit code 1" }),
+    ];
+
+    expect(runs.map((run) => injectedRowIds(run, [COMMAND_ROW]))).toEqual([[COMMAND_ROW], []]);
+  });
 
   it("injects once per session and command head: a later failure of the head stays silent, even after a pass, while another head still injects", async () => {
     const env = freshEnv();
@@ -286,6 +487,35 @@ describe("PostToolUseFailure recall", () => {
       [],
       [],
       [],
+      [enoentRow],
+    ]);
+  });
+
+  it("recalls for each of two loops around different commands", async () => {
+    const env = freshEnv();
+    const moduleRow = "01J8GZSQFAIL000000LOOPMODU";
+    const enoentRow = "01J8GZSQFAIL000000LOOPENOE";
+    seedRows(env, [
+      { id: moduleRow, anchors: ["ModuleNotFoundError"] },
+      { id: enoentRow, anchors: ["ENOENT"] },
+    ]);
+    const sessionId = "two-loops-session";
+
+    const runs = [
+      await failure(env, {
+        sessionId,
+        command: "for run in 1 2; do pytest -q; done",
+        error: "Exit code 1\nModuleNotFoundError: No module named 'requests'",
+      }),
+      await failure(env, {
+        sessionId,
+        command: "for run in 1 2; do npm test; done",
+        error: "Exit code 1\nFileNotFoundError: ENOENT: no such file or directory",
+      }),
+    ];
+
+    expect(runs.map((run) => injectedRowIds(run, [moduleRow, enoentRow]))).toEqual([
+      [moduleRow],
       [enoentRow],
     ]);
   });
@@ -338,8 +568,33 @@ describe("PostToolUseFailure recall", () => {
       outputs: runs.filter((run) => run.stdout !== "").length,
       events: events.length,
       injecting: events.filter((event) => event.injected > 0).length,
-      claims: withDb(env, (db) => db.prepare("SELECT count(*) FROM failure_recalls").pluck().get()),
+      claims: claimCount(env),
     }).toEqual({ outputs: 1, events: CONCURRENT_FAILURES, injecting: 1, claims: 1 });
+  });
+
+  it("lets one of 8 concurrent failures show the command's memory", {
+    timeout: 60_000,
+  }, async () => {
+    const env = freshEnv();
+    seedRows(env, [{ id: COMMAND_ROW, anchors: ["npm test"] }]);
+
+    const runs = await Promise.all(
+      Array.from({ length: CONCURRENT_FAILURES }, () =>
+        failure(env, {
+          sessionId: "concurrent-command",
+          command: "npm test",
+          error: "Exit code 1",
+        }),
+      ),
+    );
+
+    expect(runs.map(({ code, stderr }) => ({ code, stderr }))).toEqual(
+      runs.map(() => ({ code: 0, stderr: "" })),
+    );
+    expect({
+      outputs: runs.filter((run) => run.stdout !== "").length,
+      claims: claimCount(env),
+    }).toEqual({ outputs: 1, claims: 1 });
   });
 
   it("an interrupt with a matching signature injects nothing and writes nothing", async () => {
@@ -358,20 +613,27 @@ describe("PostToolUseFailure recall", () => {
     expect(tableRowCounts(env)).toEqual(before);
   });
 
-  it("persists and prints neither the error text nor a secret inside it", async () => {
+  it.each([
+    {
+      place: "the error text nor a secret inside it",
+      command: "psql -h db",
+      error: `Exit code 2\nError: ${ERROR_MARKER} login with ${FAKE_SECRETS.awsAccessKeyId} failed: connect ECONNREFUSED`,
+    },
+    {
+      place: "a secret inside the command",
+      command: `npm test ${FAKE_SECRETS.awsAccessKeyId} -- --run`,
+      error: "Exit code 1",
+    },
+  ])("persists and prints neither $place", async ({ command, error }) => {
     const env = freshEnv();
-    seedRows(env, [{ id: "01J8GZSQFAIL0000000REFUSED", anchors: ["ECONNREFUSED"] }]);
-    const marker = "ZQMARK7731";
+    seedRows(env, [{ id: "01J8GZSQFAIL0000000REFUSED", anchors: ["ECONNREFUSED", "npm test"] }]);
     const secret = FAKE_SECRETS.awsAccessKeyId;
 
-    const result = await failure(env, {
-      sessionId: "fr6-session",
-      command: "psql -h db",
-      error: `Exit code 2\nError: ${marker} login with ${secret} failed: connect ECONNREFUSED`,
-    });
+    const result = await failure(env, { sessionId: "fr6-session", command, error });
     const dataDir = env.CLAUDE_PLUGIN_DATA as string;
     const outputs = [
       { name: "stdout", text: result.stdout },
+      { name: "stderr", text: result.stderr },
       ...[DB_FILENAME, `${DB_FILENAME}-wal`]
         .filter((name) => existsSync(join(dataDir, name)))
         .map((name) => ({ name, text: readFileSync(join(dataDir, name)).toString("latin1") })),
@@ -381,7 +643,7 @@ describe("PostToolUseFailure recall", () => {
     expect(
       outputs.map(({ name, text }) => ({
         name,
-        marker: text.includes(marker),
+        marker: text.includes(ERROR_MARKER),
         secret: text.includes(secret),
       })),
     ).toEqual(outputs.map(({ name }) => ({ name, marker: false, secret: false })));
@@ -394,19 +656,6 @@ describe("PostToolUseFailure recall", () => {
         seedRows(env, [
           { id: MISSING_MODULE_ROW, anchors: ["express"], projectId: OTHER_PROJECT_ID },
         ]),
-    },
-    {
-      condition: "UserPromptSubmit already injected the row in this session",
-      arrange: (env: NodeJS.ProcessEnv) => {
-        seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express"] }]);
-        withDb(env, (db) =>
-          db
-            .prepare(
-              "INSERT INTO injections (session_id, memory_id, event, at) VALUES ('fr7-session', ?, 'UserPromptSubmit', ?)",
-            )
-            .run(MISSING_MODULE_ROW, new Date().toISOString()),
-        );
-      },
     },
     {
       condition: "recall is off for the project",
@@ -465,7 +714,7 @@ describe("PostToolUseFailure recall", () => {
     { field: "not a string", error: { message: "Cannot find module 'express'" } },
   ])("keeps the capture signal and abstains when error is $field", async ({ error }) => {
     const env = freshEnv();
-    seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express"] }]);
+    seedRows(env, [{ id: MISSING_MODULE_ROW, anchors: ["express", "node server.js"] }]);
 
     const result = await failure(env, {
       sessionId: "nfr2-session",
@@ -478,6 +727,21 @@ describe("PostToolUseFailure recall", () => {
     expect(
       withDb(env, (db) => db.prepare("SELECT head FROM command_failures").pluck().all()),
     ).toEqual(["node server.js"]);
+  });
+
+  it("records the failure of a command named like an object property", async () => {
+    const env = freshEnv();
+
+    const result = await failure(env, {
+      sessionId: "object-property-session",
+      command: "constructor foo",
+      error: "Exit code 127",
+    });
+
+    expect(result).toEqual(ABSTAINED);
+    expect(
+      withDb(env, (db) => db.prepare("SELECT head FROM command_failures").pluck().all()),
+    ).toEqual(["constructor foo"]);
   });
 
   it("session start drops failure claims older than 30 days", async () => {

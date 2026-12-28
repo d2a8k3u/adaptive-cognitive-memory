@@ -12,6 +12,11 @@ export interface ToolLookup {
   readonly tokens: readonly string[];
 }
 
+export interface AnchorMatch {
+  readonly anchor: string;
+  readonly rank: number;
+}
+
 const CONFLICT_KEY_NAMESPACE_SEPARATOR = ".";
 export const MAX_HEAD_WORDS = 3;
 const MAX_COMMAND_SEGMENTS = 32;
@@ -31,18 +36,18 @@ const COMMAND_WRAPPERS: ReadonlySet<string> = new Set([
   "exec",
   "command",
 ]);
-const RUNNER_SUBCOMMANDS: Readonly<Record<string, readonly string[]>> = {
-  uv: ["run"],
-  poetry: ["run"],
-  pipenv: ["run"],
-  pdm: ["run"],
-  hatch: ["run"],
-  pipx: ["run"],
-  pnpm: ["exec", "dlx"],
-  npm: ["exec"],
-  yarn: ["dlx", "exec"],
-  bun: ["x"],
-};
+const RUNNER_SUBCOMMANDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["uv", ["run"]],
+  ["poetry", ["run"]],
+  ["pipenv", ["run"]],
+  ["pdm", ["run"]],
+  ["hatch", ["run"]],
+  ["pipx", ["run"]],
+  ["pnpm", ["exec", "dlx"]],
+  ["npm", ["exec"]],
+  ["yarn", ["dlx", "exec"]],
+  ["bun", ["x"]],
+]);
 const NAVIGATION_COMMANDS: ReadonlySet<string> = new Set([
   "cd",
   "pushd",
@@ -58,8 +63,51 @@ const OPEN_REDIRECTION = /[<>]$/;
 const PIPE = "|";
 const AMPERSAND = "&";
 const OUTPUT_REDIRECTION = ">";
-const LIST_SEPARATORS: ReadonlySet<string> = new Set([";", "\n"]);
+const NEWLINE = "\n";
+const LIST_SEPARATORS: ReadonlySet<string> = new Set([";", NEWLINE]);
 const QUOTES: ReadonlySet<string> = new Set(["'", '"']);
+const LINE_CONTINUATION = `\\${NEWLINE}`;
+const HEREDOC_OPENER = /(?<!<)<<(-?)[ \t]*(['"]?)([A-Za-z_][\w.-]*)\2/g;
+const LEADING_TABS = /^\t+/;
+const COMMENT_MARK = "#";
+const COMMENT_LINE = /^\s*#/;
+const WORDS_WITHOUT_COMMAND: ReadonlySet<string> = new Set([
+  "done",
+  "fi",
+  "esac",
+  "}",
+  ")",
+  "for",
+  "select",
+]);
+const WORDS_BEFORE_COMMAND: ReadonlySet<string> = new Set([
+  "do",
+  "then",
+  "else",
+  "elif",
+  "if",
+  "while",
+  "until",
+  "!",
+  "{",
+  "(",
+]);
+const CASE_START = "case";
+const CASE_SUBJECT_END = "in";
+const MAX_CASE_SUBJECT_LENGTH = 200;
+const QUOTED_TEXT = /"[^"]*"|'[^']*'/.source;
+const CASE_HEADER = String.raw`(?<![^\s;&|(])${CASE_START}\s[^\n]{0,${MAX_CASE_SUBJECT_LENGTH}}?\s${CASE_SUBJECT_END}(?=[\s(])`;
+const CASE_ARM_END = /;(?:;&?|&)/.source;
+const MAX_TRAILING_COMMENT_LENGTH = 200;
+const BLANKS_AND_TRAILING_COMMENT = String.raw`\s*(?:#[^\n]{0,${MAX_TRAILING_COMMENT_LENGTH}}\n\s*)?`;
+const PATTERN_WORD = String.raw`(?:${QUOTED_TEXT}|[^\s"'()|;&])+`;
+const PATTERN_LIST = String.raw`(?:\([ \t]*)?${PATTERN_WORD}(?:[ \t]*\|[ \t]*${PATTERN_WORD})*[ \t]*\)`;
+const QUOTED_TEXT_OR_CASE_ARM = new RegExp(
+  `(?<quoted>${QUOTED_TEXT})|(?<lead>(?:${CASE_HEADER}|${CASE_ARM_END})${BLANKS_AND_TRAILING_COMMENT})${PATTERN_LIST}`,
+  "g",
+);
+const FUNCTION_START = "function";
+const FUNCTION_PARENTHESES = "()";
 const WHITESPACE = /\s/;
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const LISTING_COMMANDS: ReadonlySet<string> = new Set(["ls", "tree", "du"]);
@@ -95,6 +143,15 @@ const CONTAINER_EXEC_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
   "--index",
 ]);
 
+const PATH_ANCHOR_CLASSES_CLOSEST_FIRST = ["paths", "names", "directories", "extensions"] as const;
+
+type PathAnchorClass = (typeof PATH_ANCHOR_CLASSES_CLOSEST_FIRST)[number];
+
+interface PathLookup extends Readonly<Record<PathAnchorClass, readonly string[]>> {
+  readonly tokens: readonly string[];
+}
+
+type CommandForm = readonly string[];
 type ShellCommand = readonly string[];
 type ShellPipeline = readonly ShellCommand[];
 
@@ -112,6 +169,11 @@ const CONTAINER_TOOLS: readonly ContainerTool[] = [
 interface ContainerExec {
   readonly head: ShellCommand;
   readonly command: ShellCommand;
+}
+
+interface ClosingLines {
+  readonly texts: readonly string[];
+  readonly lastIndexes: ReadonlyMap<string, number>;
 }
 
 interface ShellOperator {
@@ -157,8 +219,14 @@ export function parseStoredList(
   return parsed;
 }
 
-export function anchorHit(anchors: readonly string[], lookup: ReadonlySet<string>): boolean {
-  return anchors.some((anchor) => lookup.has(anchor));
+export function closestMatch(
+  stored: readonly string[],
+  lookup: readonly string[],
+  muted: ReadonlySet<string>,
+): AnchorMatch | undefined {
+  const rank = lookup.findIndex((anchor) => stored.includes(anchor) && !muted.has(anchor));
+  const anchor = lookup[rank];
+  return anchor === undefined ? undefined : { anchor, rank };
 }
 
 function shellOperator(
@@ -239,8 +307,93 @@ function shellPipelines(command: string): ShellPipeline[] {
   return pipelines;
 }
 
-function withoutWrappers(words: readonly string[]): string[] {
+function closingLines(texts: readonly string[]): ClosingLines {
+  return { texts, lastIndexes: new Map(texts.map((text, index) => [text, index])) };
+}
+
+function indexAfterClosingLine(lines: ClosingLines, word: string, start: number): number {
+  const isClosed = (lines.lastIndexes.get(word) ?? -1) >= start;
+  return isClosed ? lines.texts.indexOf(word, start) + 1 : start;
+}
+
+function withoutHeredocBodies(command: string): string {
+  const lines = command.split(NEWLINE);
+  const exact = closingLines(lines);
+  const untabbed = closingLines(lines.map((line) => line.replace(LEADING_TABS, "")));
+  const kept: string[] = [];
   let index = 0;
+  while (index < lines.length) {
+    const line = lines[index] as string;
+    kept.push(line);
+    index += 1;
+    for (const [, tabMark, , word] of line.matchAll(HEREDOC_OPENER)) {
+      index = indexAfterClosingLine(tabMark === "" ? exact : untabbed, word as string, index);
+    }
+  }
+  return kept.join(NEWLINE);
+}
+
+function quoteAfter(line: string, openQuote: string | undefined): string | undefined {
+  let quote = openQuote;
+  for (const char of line) {
+    if (quote === undefined) {
+      quote = QUOTES.has(char) ? char : undefined;
+    } else if (char === quote) {
+      quote = undefined;
+    }
+  }
+  return quote;
+}
+
+function withoutCommentLines(command: string): string {
+  let quote: string | undefined;
+  const lines = command.split(NEWLINE).map((line) => {
+    if (quote === undefined && COMMENT_LINE.test(line)) {
+      return "";
+    }
+    quote = quoteAfter(line, quote);
+    return line;
+  });
+  return lines.join(NEWLINE);
+}
+
+function withoutCasePatterns(script: string): string {
+  return script.replace(QUOTED_TEXT_OR_CASE_ARM, "$<quoted>$<lead>");
+}
+
+function indexAfterShellWord(words: ShellCommand, start: number): number {
+  const word = words[start];
+  if (word === undefined) {
+    return start;
+  }
+  if (WORDS_WITHOUT_COMMAND.has(word) || word.startsWith(COMMENT_MARK)) {
+    return words.length;
+  }
+  if (WORDS_BEFORE_COMMAND.has(word)) {
+    return start + 1;
+  }
+  if (word === CASE_START) {
+    const subjectEnd = words.indexOf(CASE_SUBJECT_END, start);
+    return subjectEnd === -1 ? words.length : subjectEnd + 1;
+  }
+  if (word === FUNCTION_START || words[start + 1] === FUNCTION_PARENTHESES) {
+    return start + 2;
+  }
+  return word.endsWith(FUNCTION_PARENTHESES) ? start + 1 : start;
+}
+
+function withoutShellWords(words: ShellCommand): ShellCommand {
+  let previous = -1;
+  let index = 0;
+  while (index > previous) {
+    previous = index;
+    index = indexAfterWrappers(words, indexAfterShellWord(words, index));
+  }
+  return words.slice(index);
+}
+
+function indexAfterWrappers(words: ShellCommand, start: number): number {
+  let index = start;
   while (index < words.length) {
     const word = words[index] as string;
     const isPrefix =
@@ -252,28 +405,42 @@ function withoutWrappers(words: readonly string[]): string[] {
     }
     index += 1;
   }
-  const [command, ...rest] = words.slice(index);
+  return index;
+}
+
+function withoutWrappers(words: readonly string[]): string[] {
+  const [command, ...rest] = words.slice(indexAfterWrappers(words, 0));
   if (command === undefined) {
     return [];
   }
   return [command.includes(DIRECTORY_SEPARATOR) ? basename(command) : command, ...rest];
 }
 
-function heads(words: readonly string[]): string[] {
+function headForms(words: readonly string[]): CommandForm[] {
   return Array.from({ length: Math.min(MAX_HEAD_WORDS, words.length) }, (_, index) =>
-    words.slice(0, index + 1).join(" "),
+    words.slice(0, index + 1),
   );
 }
 
-function commandHeads(segment: readonly string[]): string[] {
+function commandForms(segment: readonly string[]): CommandForm[] {
   const words = withoutWrappers(segment);
   const [command, subcommand] = words;
   if (command === undefined) {
     return [];
   }
   const runsAnotherCommand =
-    subcommand !== undefined && (RUNNER_SUBCOMMANDS[command] ?? []).includes(subcommand);
-  return runsAnotherCommand ? [...heads(words), ...commandHeads(words.slice(2))] : heads(words);
+    subcommand !== undefined && (RUNNER_SUBCOMMANDS.get(command) ?? []).includes(subcommand);
+  return runsAnotherCommand
+    ? [...headForms(words), ...commandForms(words.slice(2))]
+    : headForms(words);
+}
+
+function joinedWords(words: readonly string[]): string {
+  return words.join(" ");
+}
+
+function longestFirst(forms: readonly CommandForm[]): CommandForm[] {
+  return [...forms].sort((a, b) => b.length - a.length);
 }
 
 function pathArgument(word: string, projectDir: string): string | undefined {
@@ -376,17 +543,17 @@ function bashLookup(command: string, projectDir: string): ToolLookup | undefined
   const commands = expandedCommands(command, 0)
     .filter((segment) => segment.length > 0)
     .slice(0, MAX_COMMAND_SEGMENTS);
-  const heads = commands.flatMap(commandHeads);
+  const forms = commands.flatMap(commandForms);
   const anchors = [
     ...new Set([
-      ...heads,
       ...commands.flatMap((segment) => pathArgumentAnchors(segment, projectDir)),
+      ...longestFirst(forms).map(joinedWords),
     ]),
   ];
   if (anchors.length === 0) {
     return undefined;
   }
-  return { anchors, tokens: distinctWords(heads.join(" ")) };
+  return { anchors, tokens: distinctWords(forms.map(joinedWords).join(" ")) };
 }
 
 function projectRelativePath(filePath: string, projectDir: string): string | undefined {
@@ -399,24 +566,26 @@ function projectRelativePath(filePath: string, projectDir: string): string | und
 
 function directoryPrefixes(path: string): string[] {
   const directories = path.split(DIRECTORY_SEPARATOR).slice(0, -1);
-  return directories.map(
-    (_, index) => `${directories.slice(0, index + 1).join(DIRECTORY_SEPARATOR)}/`,
-  );
+  return directories
+    .map((_, index) => `${directories.slice(0, index + 1).join(DIRECTORY_SEPARATOR)}/`)
+    .reverse();
 }
 
 function extensionSuffixes(name: string): string[] {
   return [...name].flatMap((char, index) => (char === EXTENSION_MARK ? [name.slice(index)] : []));
 }
 
-function pathLookup(filePath: string, projectDir: string): ToolLookup | undefined {
+function pathLookup(filePath: string, projectDir: string): PathLookup | undefined {
   if (filePath.trim() === "") {
     return undefined;
   }
   const name = basename(filePath);
   const path = projectRelativePath(filePath, projectDir);
-  const located = path === undefined ? [] : [path, ...directoryPrefixes(path)];
   return {
-    anchors: [...new Set([...located, name, ...extensionSuffixes(name)])],
+    paths: path === undefined ? [] : [path],
+    names: [name],
+    directories: path === undefined ? [] : directoryPrefixes(path),
+    extensions: extensionSuffixes(name),
     tokens: distinctWords(path ?? name),
   };
 }
@@ -442,16 +611,35 @@ function leadingWords(words: readonly string[]): string[] {
   return [command, ...(firstStop === -1 ? rest : rest.slice(0, firstStop))];
 }
 
-export function commandHead(toolInput: unknown): string | undefined {
+function producerWords(toolInput: unknown): readonly string[] | undefined {
   const command = stringProperty(toolInput, "command");
   if (command === undefined) {
     return undefined;
   }
-  const producer = shellPipelines(command)
-    .map(([first]) => withoutWrappers(first ?? []))
+  const script = withoutCommentLines(withoutHeredocBodies(command)).replaceAll(
+    LINE_CONTINUATION,
+    " ",
+  );
+  const producer = shellPipelines(withoutCasePatterns(script))
+    .map(([first]) => withoutWrappers(withoutShellWords(first ?? [])))
     .filter(([word]) => word !== undefined && !NAVIGATION_COMMANDS.has(word))
     .at(-1);
-  return producer === undefined ? undefined : leadingWords(producer).join(" ");
+  return producer === undefined ? undefined : leadingWords(producer);
+}
+
+export function commandHead(toolInput: unknown): string | undefined {
+  const words = producerWords(toolInput);
+  return words === undefined ? undefined : joinedWords(words);
+}
+
+export function failedCommandAnchors(toolInput: unknown): readonly string[] {
+  const words = producerWords(toolInput) ?? [];
+  if (words.length <= 1) {
+    return words;
+  }
+  return longestFirst(commandForms(words))
+    .filter((form) => form.length > 1)
+    .map(joinedWords);
 }
 
 export type ToolTarget =
@@ -470,8 +658,11 @@ function filesLookup(
   if (lookups.length === 0) {
     return undefined;
   }
+  const pathAnchors = PATH_ANCHOR_CLASSES_CLOSEST_FIRST.flatMap((anchorClass) =>
+    lookups.flatMap((lookup) => lookup[anchorClass]),
+  );
   return {
-    anchors: [...new Set([tool, ...lookups.flatMap((lookup) => lookup.anchors)])],
+    anchors: [...new Set([...pathAnchors, tool])],
     tokens: [...new Set(lookups.flatMap((lookup) => lookup.tokens))],
   };
 }

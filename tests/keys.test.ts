@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { anchorHit, commandHead, keyHit, type MemoryKeys, targetLookup } from "../src/keys";
+import {
+  closestMatch,
+  commandHead,
+  failedCommandAnchors,
+  keyHit,
+  type MemoryKeys,
+  targetLookup,
+} from "../src/keys";
 
+const LONG_COMMAND_CAP_MS = 2_000;
 const KEYS: MemoryKeys = {
   conflictKey: "project.primary_database",
   keywords: "postgres advisory-locks rds",
   anchors: ["git commit", "billing/db/session.py"],
 };
+const OBJECT_PROPERTY_COMMANDS = [
+  { command: "constructor foo", heads: ["constructor foo", "constructor"] },
+  { command: "toString x", heads: ["toString x", "toString"] },
+  { command: "__proto__ a", heads: ["__proto__ a", "__proto__"] },
+];
 
 describe("keyHit", () => {
   it.each([
@@ -149,13 +162,47 @@ describe("targetLookup for a command", () => {
     expect(bashAnchors(nested)).not.toContain("deepest");
   });
 
-  it("offers the head words as tokens for the keyword signal", () => {
+  it.each([
+    { command: "git push origin", anchors: ["git push origin", "git push", "git"] },
+    {
+      command: "go test ./internal/it/...",
+      anchors: ["internal/it", "internal/it/", "go test ./internal/it/...", "go test", "go"],
+    },
+  ])("orders $command from its paths to its shortest head", ({ command, anchors }) => {
+    expect(bashAnchors(command)).toEqual(anchors);
+  });
+
+  it.each([
+    { command: "npm test && git push", anchors: ["npm test", "git push", "npm", "git"] },
+    {
+      command: 'for f in a b; do cat "$f"; done',
+      anchors: ["for f in", "do cat $f", "for f", "do cat", "for", "do", "done"],
+    },
+    {
+      command: "cat > x <<'EOF'\nnpm test\nEOF",
+      anchors: ["cat > x", "cat >", "npm test", "cat", "npm", "EOF"],
+    },
+  ])(
+    "keeps the order of the command between heads of one length: $command",
+    ({ command, anchors }) => {
+      expect(bashAnchors(command)).toEqual(anchors);
+    },
+  );
+
+  it.each(OBJECT_PROPERTY_COMMANDS)(
+    "reads an object property name as a plain command: $command",
+    ({ command, heads }) => {
+      expect(bashAnchors(command)).toEqual(heads);
+    },
+  );
+
+  it("offers the head words as tokens in the order of the command", () => {
     expect(
       targetLookup(
-        { kind: "command", toolInput: { command: "uv run alembic upgrade head" } },
+        { kind: "command", toolInput: { command: "npm test && uv run alembic upgrade head" } },
         "/repo",
       )?.tokens,
-    ).toEqual(expect.arrayContaining(["uv", "run", "alembic", "upgrade"]));
+    ).toEqual(["npm", "test", "uv", "run", "alembic", "upgrade", "head"]);
   });
 });
 
@@ -179,28 +226,119 @@ describe("commandHead", () => {
     expect(commandHead({ command })).toBe(head);
   });
 
+  it.each([
+    { command: 'for f in a b; do cat "$f"; done', head: "cat $f" },
+    { command: "for f in a; do npm test; done | tail -5", head: "npm test" },
+    { command: "if true; then npm test; fi", head: "npm test" },
+    { command: "check() {\n npm test\n}", head: "npm test" },
+    { command: "check () { npm test; }", head: "npm test" },
+    { command: "function check { npm test; }", head: "npm test" },
+    { command: "(\n cd x\n npm test\n)", head: "npm test" },
+    { command: "case $x in\n a) npm test ;;\nesac", head: "npm test" },
+    { command: "cat > x <<'EOF'\nnpm run lint\nEOF", head: "cat" },
+    { command: "cat > x << 'EOF'\nnpm run lint\nEOF", head: "cat" },
+    { command: "python3 - <<'PY'\nprint(1)\nPY", head: "python3" },
+    { command: 'git commit -m "$(cat <<\'EOF\'\na 5" pipe\nEOF\n)"', head: "git commit" },
+    { command: "cat <<A <<-B\nfirst\nA\nsecond\n\tB\nnpm test", head: "npm test" },
+    { command: "npm test \\\n --watch", head: "npm test" },
+    { command: "echo $((1<<N))\nnpm test", head: "npm test" },
+    { command: "time { npm test; }", head: "npm test" },
+    { command: "time ./done x", head: "done x" },
+    { command: "# don't stop\nnpm test", head: "npm test" },
+    { command: 'python3 -c "\n# it\nprint(1)\n# end"\nmake', head: "make" },
+    { command: "if x; then # note\n npm test\nfi", head: "npm test" },
+    { command: "case $x in a|b) npm test;; esac", head: "npm test" },
+    { command: 'case "$x" in\n *.ts | *.js) npm test ;;\nesac', head: "npm test" },
+    { command: "case $x in a) npm test;; *) ;; esac", head: "npm test" },
+    { command: "case $x in\n (a|'b c') npm test;& # next\n *)\n ;;\nesac", head: "npm test" },
+    { command: "case $(uname -s) in Linux) npm test;; esac", head: "npm test" },
+    { command: "v=$(case $x in a) ls;; esac) npm test", head: "npm test" },
+    { command: 'echo ";; a)"', head: "echo ;; a)" },
+    { command: "for f in a b", head: undefined },
+    { command: "# note", head: undefined },
+    { command: "cd x", head: undefined },
+  ])("names $command by $head", ({ command, head }) => {
+    expect(commandHead({ command })).toBe(head);
+  });
+
+  it.each([
+    { input: "100,000 lines <<A without an end", command: "<<A\n".repeat(100_000) },
+    { input: "40,000 × do", command: "do ".repeat(40_000) },
+    { input: "40,000 × do time", command: "do time ".repeat(40_000) },
+    { input: "40,000 case headers without in", command: "case a ".repeat(40_000) },
+    { input: "an arm end before 100,000 spaces", command: `;;${" ".repeat(100_000)}` },
+    { input: "40,000 arm ends in one comment", command: `ls ${";;#".repeat(40_000)}` },
+    { input: "40,000 comment lines in a quote", command: `ls '${"\n#;;".repeat(40_000)}` },
+  ])("stays linear on long input: $input", ({ command }) => {
+    const started = performance.now();
+    commandHead({ command });
+    expect(performance.now() - started).toBeLessThan(LONG_COMMAND_CAP_MS);
+  });
+
   it("names nothing without a command string", () => {
     expect(commandHead({ file_path: "src/app.ts" })).toBeUndefined();
   });
 });
 
-describe("targetLookup for files", () => {
-  it("emits the project-relative path, basename, directory prefixes and extensions", () => {
-    expect(fileLookup("/repo/src/components/GuideCard.spec.ts")).toEqual({
-      anchors: expect.arrayContaining([
-        "src/components/GuideCard.spec.ts",
-        "GuideCard.spec.ts",
-        "src/",
-        "src/components/",
-        ".spec.ts",
-        ".ts",
-      ]),
-      tokens: expect.arrayContaining(["src", "components", "guidecard", "spec", "ts"]),
-    });
+describe("failedCommandAnchors", () => {
+  it.each([
+    { command: "pytest -q", anchors: ["pytest"] },
+    { command: "npm test -- --run", anchors: ["npm test"] },
+    { command: "git push origin main", anchors: ["git push origin", "git push"] },
+    { command: "uv run pytest -q", anchors: ["uv run pytest", "uv run"] },
+    { command: "for f in a; do npm test; done", anchors: ["npm test"] },
+    ...OBJECT_PROPERTY_COMMANDS.map(({ command, heads }) => ({
+      command,
+      anchors: heads.slice(0, 1),
+    })),
+    { command: "cd x", anchors: [] },
+  ])("anchors a failed $command on $anchors", ({ command, anchors }) => {
+    expect(failedCommandAnchors({ command })).toEqual(anchors);
   });
 
-  it("emits the tool name, so a lesson about the tool itself can anchor on it", () => {
-    expect(fileLookup("/repo/src/app.ts")?.anchors).toContain("Edit");
+  it("anchors nothing without a command string", () => {
+    expect(failedCommandAnchors({ file_path: "src/app.ts" })).toEqual([]);
+  });
+});
+
+describe("targetLookup for files", () => {
+  it("orders the anchors of a file from path to tool name", () => {
+    expect(fileLookup("/repo/src/a/b.spec.vue")?.anchors).toEqual([
+      "src/a/b.spec.vue",
+      "b.spec.vue",
+      "src/a/",
+      "src/",
+      ".spec.vue",
+      ".vue",
+      "Edit",
+    ]);
+  });
+
+  it("orders several files class by class", () => {
+    expect(fileLookup("/repo/src/a/one.ts", "/repo/src/b/two.vue")?.anchors).toEqual([
+      "src/a/one.ts",
+      "src/b/two.vue",
+      "one.ts",
+      "two.vue",
+      "src/a/",
+      "src/",
+      "src/b/",
+      ".ts",
+      ".vue",
+      "Edit",
+    ]);
+  });
+
+  it("offers the words of every path as tokens, file by file", () => {
+    expect(fileLookup("/repo/src/cards/Guide.spec.ts", "/elsewhere/two.vue")?.tokens).toEqual([
+      "src",
+      "cards",
+      "guide",
+      "spec",
+      "ts",
+      "two",
+      "vue",
+    ]);
   });
 
   it("does not turn a longer dotfile into its shorter prefix", () => {
@@ -209,10 +347,8 @@ describe("targetLookup for files", () => {
     expect(anchors).not.toContain(".env");
   });
 
-  it("keeps only the basename and extensions for a file outside the project", () => {
-    const anchors = fileLookup("/elsewhere/notes/todo.txt")?.anchors;
-    expect(anchors).toEqual(expect.arrayContaining(["todo.txt", ".txt"]));
-    expect(anchors?.some((anchor) => anchor.includes("/"))).toBe(false);
+  it("keeps a file outside the project to name, extensions and tool name", () => {
+    expect(fileLookup("/elsewhere/notes/todo.txt")?.anchors).toEqual(["todo.txt", ".txt", "Edit"]);
   });
 
   it("unites the anchors of the first 32 paths and gives later paths no recall", () => {
@@ -232,10 +368,35 @@ describe("targetLookup for files", () => {
   });
 });
 
-describe("anchorHit", () => {
-  it("matches a stored anchor only by exact membership in the lookup", () => {
-    const lookup = new Set(["src/components/", ".ts", "pytest"]);
-    expect(anchorHit(["src/stores/", ".ts"], lookup)).toBe(true);
-    expect(anchorHit(["src/components"], lookup)).toBe(false);
+describe("closestMatch", () => {
+  const lookup = ["src/components/", ".ts", "Edit"];
+
+  it.each([
+    {
+      outcome: "the closest of two stored anchors",
+      stored: [".ts", "src/components/"],
+      muted: [],
+      match: { anchor: "src/components/", rank: 0 },
+    },
+    {
+      outcome: "the next live anchor when the closest is muted",
+      stored: [".ts", "src/components/"],
+      muted: ["src/components/"],
+      match: { anchor: ".ts", rank: 1 },
+    },
+    {
+      outcome: "nothing when every stored anchor is muted",
+      stored: [".ts", "src/components/"],
+      muted: ["src/components/", ".ts"],
+      match: undefined,
+    },
+    {
+      outcome: "nothing for a path that only resembles a directory of the lookup",
+      stored: ["src/components"],
+      muted: [],
+      match: undefined,
+    },
+  ])("is $outcome", ({ stored, muted, match }) => {
+    expect(closestMatch(stored, lookup, new Set(muted))).toEqual(match);
   });
 });

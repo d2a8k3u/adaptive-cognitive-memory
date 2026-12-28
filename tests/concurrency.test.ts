@@ -217,6 +217,7 @@ function hostStore(host: HostId, sequence: number) {
       conflict_key: `test.concurrency_${host}_${sequence}`,
       cardinality: "multi",
       scope: "project",
+      questions: [`What did ${host} record in concurrency note ${sequence}?`],
       resolution: { action: "ADD" },
     },
   };

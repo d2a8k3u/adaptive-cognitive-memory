@@ -6,7 +6,8 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/cfg";
 import { type OpenedDb, openDatabase } from "../src/db/database";
-import type { MemoryEnv } from "../src/db/memories";
+import { recordRecallEvent } from "../src/db/events";
+import { type MemoryEnv, store } from "../src/db/memories";
 import type { InstructionSources } from "../src/instructions";
 import { targetLookup } from "../src/keys";
 import { toolCandidates } from "../src/search";
@@ -24,6 +25,7 @@ import {
   memoryUpdate,
   type ToolDeps,
 } from "../src/tools";
+import { recordToolCalls } from "./fixtures/toolcalls";
 
 const vecState = vi.hoisted(() => ({ failGetLoadablePath: false }));
 
@@ -120,6 +122,16 @@ function questionVectorCount(deps: ToolDeps, memoryId: string): number {
     .get(memoryId) as number;
 }
 
+function storedState(deps: ToolDeps) {
+  const rowsOf = (table: string) => deps.env.db.prepare(`SELECT * FROM ${table}`).all();
+  return {
+    memories: rowsOf("memories"),
+    passageVectors: rowsOf("memories_vec"),
+    questionVectors: rowsOf("questions_vec"),
+    embedded: [...embedState.passageInputs],
+  };
+}
+
 function storeArgs(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     title: "deploy rollback",
@@ -127,6 +139,7 @@ function storeArgs(overrides: Record<string, unknown> = {}): Record<string, unkn
     type: "procedural",
     kind: "procedure",
     conflict_key: "deploy.rollback",
+    questions: ["How is a deploy rolled back?"],
     ...overrides,
   };
 }
@@ -880,6 +893,295 @@ describe("tools", () => {
     });
   });
 
+  describe("memory completeness", () => {
+    const LATER_SENTENCE = "Further details live in the runbook.";
+    const FIRST_SENTENCE_AT_THE_CAP = `${"a".repeat(199)}. ${LATER_SENTENCE}`;
+    const FIRST_SENTENCE_OVER_THE_CAP = `${"a".repeat(200)}. ${LATER_SENTENCE}`;
+
+    function refusedField(outcome: unknown): string | undefined {
+      return isToolError(outcome) ? outcome.error.field : "accepted";
+    }
+
+    it.each([
+      { name: "no resolution", resolutionFor: () => undefined },
+      { name: "ADD", resolutionFor: () => ({ action: "ADD" }) },
+      { name: "UPDATE", resolutionFor: (target: string) => ({ action: "UPDATE", target }) },
+      { name: "SUPERSEDE", resolutionFor: (target: string) => ({ action: "SUPERSEDE", target }) },
+    ])(
+      "refuses a new memory without questions on $name, after at most one read and before embedding",
+      async ({ resolutionFor }) => {
+        const deps = openDeps();
+        const target = await storedId(deps, storeArgs());
+        const before = storedState(deps);
+
+        for (const questions of [undefined, []]) {
+          const prepare = vi.spyOn(deps.env.db, "prepare");
+          const outcome = await memoryStore(
+            deps,
+            storeArgs({
+              content: "Roll back by redeploying the previous tag.",
+              questions,
+              resolution: resolutionFor(target),
+            }),
+          );
+          const statements = prepare.mock.calls.length;
+          prepare.mockRestore();
+
+          expect(refusedField(outcome)).toBe("questions");
+          expect(statements).toBeLessThanOrEqual(1);
+          expect(storedState(deps)).toEqual(before);
+        }
+      },
+    );
+
+    it("refuses a memory whose derived abstract would be cut", async () => {
+      const outcomeOf = (overrides: Record<string, unknown>) =>
+        memoryStore(openDeps(), storeArgs({ anchors: ["scripts/release.sh"], ...overrides }));
+      const created = { id: expect.any(String), action: "created" };
+
+      expect(refusedField(await outcomeOf({ content: FIRST_SENTENCE_OVER_THE_CAP }))).toBe(
+        "abstract",
+      );
+      expect(await outcomeOf({ content: FIRST_SENTENCE_AT_THE_CAP })).toEqual(created);
+      expect(
+        await outcomeOf({
+          content: FIRST_SENTENCE_OVER_THE_CAP,
+          abstract: "When a deploy fails, run the release script, because it restores the tag",
+        }),
+      ).toEqual(created);
+    });
+
+    it.each([
+      {
+        field: "questions",
+        overrides: { questions: undefined },
+        message:
+          "nothing was stored: add questions (3 to 6 short prompts a user would type when this memory matters, in English and the user's language), then repeat the same call",
+      },
+      {
+        field: "abstract",
+        overrides: { content: FIRST_SENTENCE_OVER_THE_CAP },
+        message:
+          'nothing was stored: add abstract (one complete sentence of at most 200 characters in the form "When X, do Y, because Z"; the first sentence of content is longer), then repeat the same call',
+      },
+    ])(
+      "asks only for $field when nothing else is missing",
+      async ({ field, overrides, message }) => {
+        expect(await memoryStore(openDeps(), storeArgs(overrides))).toEqual({
+          error: { field, message },
+        });
+      },
+    );
+
+    it("names everything missing in one message, so the first retry is stored", async () => {
+      const deps = openDeps();
+      const incomplete = storeArgs({
+        content: FIRST_SENTENCE_OVER_THE_CAP,
+        anchors: ["scripts/release.sh"],
+        questions: undefined,
+      });
+
+      const refused = await memoryStore(deps, incomplete);
+      const retried = await memoryStore(deps, {
+        ...incomplete,
+        questions: ["How is a deploy rolled back?"],
+        abstract: "When a deploy fails, run the release script, because it restores the tag",
+      });
+
+      expect(refused).toEqual({
+        error: {
+          field: "questions",
+          message:
+            'nothing was stored: add questions (3 to 6 short prompts a user would type when this memory matters, in English and the user\'s language) and abstract (one complete sentence of at most 200 characters in the form "When X, do Y, because Z"; the first sentence of content is longer), then repeat the same call',
+        },
+      });
+      expect(retried).toEqual({ id: expect.any(String), action: "created" });
+    });
+
+    it("asks nothing when no row is written", async () => {
+      const deps = openDeps();
+      const id = await storedId(deps, storeArgs());
+      const withoutQuestions = storeArgs({ questions: undefined });
+      const supportAndState = () =>
+        deps.env.db.prepare("SELECT support_count, state FROM memories").all();
+
+      const known = await memoryStore(deps, {
+        ...withoutQuestions,
+        content: "Roll back by redeploying the previous tag.",
+        resolution: { action: "NOOP", target: id },
+      });
+      const repeated = await memoryStore(deps, withoutQuestions);
+      const added = await memoryStore(deps, { ...withoutQuestions, resolution: { action: "ADD" } });
+
+      expect([known, repeated, added]).toEqual(Array(3).fill({ id, action: "noop" }));
+      expect(supportAndState()).toEqual([{ support_count: 3, state: "active" }]);
+
+      await memoryFeedback(deps, { wrong: [id] });
+      expect(supportAndState()).toMatchObject([{ state: "hypothesis" }]);
+      await memoryStore(deps, withoutQuestions);
+      expect(supportAndState()).toMatchObject([{ state: "active" }]);
+    });
+
+    it("refuses restated content before it asks for anything", async () => {
+      const sources = emptyInstructionSources();
+      writeFileSync(
+        join(sources.projectDir, "CLAUDE.md"),
+        "- Run database migrations with alembic only, never by hand.\n",
+      );
+
+      const outcome = await memoryStore(
+        openDeps(undefined, sources),
+        storeArgs({ content: "Run database migrations with Alembic only", questions: undefined }),
+      );
+
+      expect(refusedField(outcome)).toBe("content");
+    });
+
+    it.each([
+      { field: "title", value: "deploy rollback v2" },
+      { field: "anchors", value: ["scripts/release.sh"] },
+      { field: "content", value: FIRST_SENTENCE_OVER_THE_CAP },
+    ])("edits the $field of a memory stored without questions", async ({ field, value }) => {
+      const deps = openDeps();
+      const outcome = await store(
+        deps.env,
+        {
+          title: "deploy rollback",
+          content: "Roll back via the release script.",
+          type: "procedural",
+          kind: "procedure",
+          conflictKey: "deploy.rollback",
+          cardinality: "multi",
+          valueText: "",
+          keywords: "",
+          anchors: [],
+          questions: [],
+          scope: "project",
+        },
+        deps.projectId,
+      );
+      if (outcome.outcome !== "written") {
+        throw new Error(`store failed: ${JSON.stringify(outcome)}`);
+      }
+
+      const updated = await memoryUpdate(deps, { id: outcome.result.id, [field]: value });
+
+      expect(updated).toMatchObject({ id: outcome.result.id, [field]: value, questions: [] });
+    });
+  });
+
+  describe("broad anchors", () => {
+    const GIT_IN_12_OF_100_CALLS = { calls: 1_000, matching: 120, anchor: "git" };
+    const broadGit = (index: number) =>
+      `anchors[${index}] "git" matches 12.0 of 100 recent tool calls, the limit is 5: use a longer command head (git push), a project path or a file name, or leave it out`;
+
+    it.each([
+      { name: "no resolution", resolutionFor: () => undefined },
+      { name: "ADD", resolutionFor: () => ({ action: "ADD" }) },
+      { name: "UPDATE", resolutionFor: (target: string) => ({ action: "UPDATE", target }) },
+      { name: "SUPERSEDE", resolutionFor: (target: string) => ({ action: "SUPERSEDE", target }) },
+    ])("refuses a broad anchor on $name and writes nothing", async ({ resolutionFor }) => {
+      const deps = openDeps();
+      const target = await storedId(deps, storeArgs());
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+      const before = storedState(deps);
+
+      const outcome = await memoryStore(
+        deps,
+        storeArgs({
+          content: "Roll back by redeploying the previous tag.",
+          anchors: ["scripts/release.sh", "git"],
+          resolution: resolutionFor(target),
+        }),
+      );
+
+      expect(outcome).toEqual({
+        error: {
+          field: "anchors",
+          message: `nothing was stored: ${broadGit(1)}; then repeat the same call`,
+        },
+      });
+      expect(storedState(deps)).toEqual(before);
+    });
+
+    it("names missing questions and a broad anchor in one answer", async () => {
+      const deps = openDeps();
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+      const refusable = storeArgs({ anchors: ["git"], questions: undefined });
+
+      const refused = await memoryStore(deps, refusable);
+      const corrected = await memoryStore(deps, {
+        ...refusable,
+        anchors: ["git push"],
+        questions: ["How is a deploy rolled back?"],
+      });
+
+      expect(refused).toEqual({
+        error: {
+          field: "questions",
+          message: `nothing was stored: add questions (3 to 6 short prompts a user would type when this memory matters, in English and the user's language); ${broadGit(0)}; then repeat the same call`,
+        },
+      });
+      expect(corrected).toEqual({ id: expect.any(String), action: "created" });
+    });
+
+    it("does not count a prompt as a tool call", async () => {
+      const deps = openDeps();
+      recordToolCalls(deps.env.db, { calls: 999, matching: 999, anchor: "git" });
+      recordRecallEvent(deps.env.db, {
+        sessionId: "session-history",
+        event: "UserPromptSubmit",
+        at: "2026-12-01T10:00:00.000Z",
+        injected: 0,
+      });
+
+      const accepted = await memoryStore(deps, storeArgs({ anchors: ["git"] }));
+
+      expect(accepted).toEqual({ id: expect.any(String), action: "created" });
+    });
+
+    it("does not check what writes no row", async () => {
+      const deps = openDeps();
+      const broad = storeArgs({ anchors: ["git"] });
+      const id = await storedId(deps, broad);
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+
+      const known = await memoryStore(deps, {
+        ...broad,
+        content: "Roll back by redeploying the previous tag.",
+        resolution: { action: "NOOP", target: id },
+      });
+      const repeated = await memoryStore(deps, broad);
+
+      expect([known, repeated]).toEqual(Array(2).fill({ id, action: "noop" }));
+    });
+
+    it("refuses broad anchors on update, only when anchors are given", async () => {
+      const deps = openDeps();
+      const id = await storedId(deps, storeArgs({ anchors: ["git"] }));
+      recordToolCalls(deps.env.db, GIT_IN_12_OF_100_CALLS);
+
+      const renamed = await memoryUpdate(deps, { id, title: "renamed rollback" });
+      const before = storedState(deps);
+      const refused = await memoryUpdate(deps, {
+        id,
+        title: "renamed again",
+        anchors: ["git", "scripts/release.sh"],
+      });
+      const unknown = await memoryUpdate(deps, { id: "01J8UNKNOWN", anchors: ["git"] });
+
+      expect(renamed).toMatchObject({ id, title: "renamed rollback", anchors: ["git"] });
+      expect(refused).toEqual({
+        error: {
+          field: "anchors",
+          message: `nothing was updated: ${broadGit(0)}; then repeat the same call`,
+        },
+      });
+      expect(unknown).toEqual({ error: { message: expect.stringContaining("01J8UNKNOWN") } });
+      expect(storedState(deps)).toEqual(before);
+    });
+  });
+
   describe("memory_update recall keys", () => {
     it.each([
       { name: "an absolute path", keys: { anchors: ["/Users/me/app/billing/tax.py"] } },
@@ -964,12 +1266,13 @@ describe("tools", () => {
         return lookup === undefined
           ? undefined
           : toolCandidates(deps.env.db, {
+              event: "PreToolUse",
               projectId: deps.projectId,
               lookup,
               keywordSignal: false,
               now: new Date().toISOString(),
             })
-              .filter((candidate) => candidate.anchorHit)
+              .filter((candidate) => candidate.match !== undefined)
               .map((candidate) => candidate.id);
       };
       expect({
