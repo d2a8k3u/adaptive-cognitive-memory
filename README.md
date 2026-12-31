@@ -6,6 +6,7 @@
 [![latest release](https://img.shields.io/github/v/release/d2a8k3u/adaptive-cognitive-memory)](https://github.com/d2a8k3u/adaptive-cognitive-memory/releases/latest)
 [![license](https://img.shields.io/github/license/d2a8k3u/adaptive-cognitive-memory)](LICENSE)
 [![Node.js 22 or newer](https://img.shields.io/badge/node-%E2%89%A522-blue)](docs/install.md#requirements)
+[![Security: A — Skills Directory](https://www.skillsdirectory.com/api/skills/d2a8k3u-memory/badge)](https://www.skillsdirectory.com/skills/d2a8k3u-memory)
 
 Gives Claude Code, Codex and OpenCode one local memory shared by every project: what the agent stores in one session comes back in later sessions, on any of the three hosts. It is built for developers who switch between these agents, write prompts in more than one language, or do not want a second model or service reading their sessions. Recall runs on a local multilingual embedding model inside the hooks, with no extra model calls, and [its accuracy is measured](#measured).
 
